@@ -242,6 +242,20 @@ services:
       - nl2pipeline-net
     restart: unless-stopped
 
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: ${FRONTEND_API_URL:-http://localhost:8000}
+    container_name: nl2pipeline-frontend
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    networks:
+      - nl2pipeline-net
+    restart: unless-stopped
+
   e2e-test:
     build:
       context: .

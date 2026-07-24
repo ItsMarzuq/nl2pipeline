@@ -65,11 +65,12 @@ class GenerationEngine:
         yield {"event": "metadata_loaded", "data": {"env_loaded": True, "env_chars": len(env_yaml)}}
 
         if self._mock:
+            run_id = uuid.uuid4()
             latency_ms = int(time.time() * 1000) - start_ms
             yield {"event": "inference_complete", "data": {"attempt": 1, "code": _MOCK_CODE}}
             log_run(
                 self._cassandra_session,
-                run_id=uuid.uuid4(),
+                run_id=run_id,
                 nl_prompt=prompt,
                 generated_code=_MOCK_CODE,
                 status="pass",
@@ -81,7 +82,9 @@ class GenerationEngine:
             yield {
                 "event": "done",
                 "data": {
+                    "run_id": str(run_id),
                     "code": _MOCK_CODE,
+                    "status": "pass",
                     "attempts": 1,
                     "latency_ms": latency_ms,
                     "attempt_log": [{"attempt": 1, "status": "pass"}],
@@ -194,12 +197,14 @@ class GenerationEngine:
 
         total_latency_ms = int(time.time() * 1000) - start_ms
         last_attempt = attempt_log[-1] if attempt_log else None
+        final_status = last_attempt["status"] if last_attempt else "fail"
+        run_id = uuid.uuid4()
         log_run(
             self._cassandra_session,
-            run_id=uuid.uuid4(),
+            run_id=run_id,
             nl_prompt=prompt,
             generated_code=final_code,
-            status=last_attempt["status"] if last_attempt else "fail",
+            status=final_status,
             error_msg=last_attempt.get("error") if last_attempt else None,
             attempt_number=len(attempt_log),
             model_used=getattr(self._llm, "model", "unknown"),
@@ -209,7 +214,9 @@ class GenerationEngine:
         yield {
             "event": "done",
             "data": {
+                "run_id": str(run_id),
                 "code": final_code,
+                "status": final_status,
                 "attempts": len(attempt_log),
                 "latency_ms": total_latency_ms,
                 "attempt_log": attempt_log,

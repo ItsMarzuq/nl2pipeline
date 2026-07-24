@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import UUID
 
 import yaml
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -68,6 +70,7 @@ async def lifespan(app: FastAPI):
         mock=settings.MOCK_LLM,
         cassandra_session=cassandra_session,
     )
+    app.state.cassandra_session = cassandra_session
 
     yield
 
@@ -108,6 +111,54 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+def _serialise_run(row) -> dict:
+    created_at = getattr(row, "created_at", None)
+    if isinstance(created_at, datetime):
+        created_at = created_at.isoformat()
+
+    return {
+        "run_id": str(getattr(row, "run_id", "")),
+        "prompt": getattr(row, "nl_prompt", "") or "",
+        "generated_code": getattr(row, "generated_code", "") or "",
+        "status": getattr(row, "status", "") or "unknown",
+        "error_msg": getattr(row, "error_msg", None),
+        "attempts": getattr(row, "attempt_number", None),
+        "model_used": getattr(row, "model_used", "") or "",
+        "latency_ms": getattr(row, "latency_ms", None),
+        "created_at": created_at,
+    }
+
+
+def _list_runs(session, limit: int) -> list[dict]:
+    # pipeline_runs is an observability table keyed by run_id, so list queries
+    # are intentionally small and sorted in the API for the demo history panel.
+    fetch_limit = min(max(limit * 3, limit), 300)
+    rows = session.execute(
+        f"""
+        SELECT run_id, nl_prompt, generated_code, status, error_msg,
+               attempt_number, model_used, latency_ms, created_at
+        FROM pipeline_runs
+        LIMIT {fetch_limit}
+        """
+    )
+    runs = [_serialise_run(row) for row in rows]
+    runs.sort(key=lambda item: item.get("created_at") or "", reverse=True)
+    return runs[:limit]
+
+
+def _get_run(session, run_id: UUID) -> dict | None:
+    row = session.execute(
+        """
+        SELECT run_id, nl_prompt, generated_code, status, error_msg,
+               attempt_number, model_used, latency_ms, created_at
+        FROM pipeline_runs
+        WHERE run_id = %s
+        """,
+        (run_id,),
+    ).one()
+    return _serialise_run(row) if row else None
+
+
 @app.post("/generate")
 async def generate(req: GenerateRequest, request: Request):
     engine: GenerationEngine = request.app.state.engine
@@ -128,6 +179,38 @@ async def get_environments():
     """Return the active environment.yaml as parsed JSON for the React UI."""
     with open(settings.ENV_YAML_PATH, "r", encoding="utf-8") as fh:
         return yaml.safe_load(fh)
+
+
+@app.get("/runs")
+async def list_runs(request: Request, limit: int = Query(20, ge=1, le=100)):
+    session = getattr(request.app.state, "cassandra_session", None)
+    if session is None:
+        return {"storage": "unavailable", "runs": []}
+
+    try:
+        runs = await asyncio.to_thread(_list_runs, session, limit)
+        return {"storage": "cassandra", "runs": runs}
+    except Exception as exc:
+        log.warning("Failed to list pipeline runs: %s", exc)
+        raise HTTPException(status_code=503, detail="Run history is unavailable.") from exc
+
+
+@app.get("/runs/{run_id}")
+async def get_run(run_id: UUID, request: Request):
+    session = getattr(request.app.state, "cassandra_session", None)
+    if session is None:
+        raise HTTPException(status_code=503, detail="Run history storage is unavailable.")
+
+    try:
+        run = await asyncio.to_thread(_get_run, session, run_id)
+    except Exception as exc:
+        log.warning("Failed to load pipeline run %s: %s", run_id, exc)
+        raise HTTPException(status_code=503, detail="Run history is unavailable.") from exc
+
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+
+    return run
 
 
 @app.get("/health")

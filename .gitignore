@@ -33,3 +33,10 @@ models/
 
 # Optional: temporary validation scripts
 dataset_generation/validation_output/temp_scripts/
+
+node_modules/
+frontend/node_modules/
+.env
+frontend/.env
+__pycache__/
+*.pyc

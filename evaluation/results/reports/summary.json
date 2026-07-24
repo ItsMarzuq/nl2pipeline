@@ -1,0 +1,26 @@
+{
+  "base": {
+    "n": 100,
+    "generation_success_pct": 100.0,
+    "syntax_accuracy_pct": 80.0,
+    "ruff_pass_rate_pct": 3.0,
+    "metadata_accuracy_pct": null,
+    "mean_code_continuity_pct": 81.4,
+    "execution_accuracy_pct": null,
+    "cassandra_pass_rate_pct": null,
+    "median_wall_latency_seconds": 53.0578,
+    "mean_tokens_per_second": 14.3142
+  },
+  "finetuned": {
+    "n": 100,
+    "generation_success_pct": 100.0,
+    "syntax_accuracy_pct": 98.0,
+    "ruff_pass_rate_pct": 31.0,
+    "metadata_accuracy_pct": null,
+    "mean_code_continuity_pct": 57.4,
+    "execution_accuracy_pct": null,
+    "cassandra_pass_rate_pct": null,
+    "median_wall_latency_seconds": 7.2687,
+    "mean_tokens_per_second": 26.9788
+  }
+}
