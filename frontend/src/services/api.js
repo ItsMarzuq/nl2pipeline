@@ -1,4 +1,5 @@
 const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
+const TUNNEL_HEADERS = { 'ngrok-skip-browser-warning': 'true' };
 
 async function readError(response, fallback) {
   try {
@@ -17,7 +18,7 @@ async function readError(response, fallback) {
 }
 
 export async function getHealth(signal) {
-  const response = await fetch(`${API_BASE_URL}/health`, { signal });
+  const response = await fetch(`${API_BASE_URL}/health`, { signal, headers: TUNNEL_HEADERS });
   if (!response.ok) {
     throw new Error(await readError(response, `Health check failed: HTTP ${response.status}`));
   }
@@ -25,7 +26,7 @@ export async function getHealth(signal) {
 }
 
 export async function getEnvironments(signal) {
-  const response = await fetch(`${API_BASE_URL}/environments`, { signal });
+  const response = await fetch(`${API_BASE_URL}/environments`, { signal, headers: TUNNEL_HEADERS });
   if (!response.ok) {
     throw new Error(await readError(response, `Environment request failed: HTTP ${response.status}`));
   }
@@ -34,7 +35,7 @@ export async function getEnvironments(signal) {
 
 export async function getRuns({ limit = 12, signal } = {}) {
   const params = new URLSearchParams({ limit: String(limit) });
-  const response = await fetch(`${API_BASE_URL}/runs?${params.toString()}`, { signal });
+  const response = await fetch(`${API_BASE_URL}/runs?${params.toString()}`, { signal, headers: TUNNEL_HEADERS });
   if (!response.ok) {
     throw new Error(await readError(response, `Run history request failed: HTTP ${response.status}`));
   }
@@ -80,6 +81,7 @@ export async function streamGenerate(prompt, onEvent, { environmentOverride = nu
     headers: {
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
+      ...TUNNEL_HEADERS,
     },
     body: JSON.stringify({
       prompt,
