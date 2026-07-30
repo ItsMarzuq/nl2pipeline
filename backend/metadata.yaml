@@ -1,8 +1,8 @@
 environment:
   name: nl2pipeline_environment
   version: "0.1.0"
-  description: Metadata catalogue for the NL2Pipeline streaming environment (Kafka topics, Spark settings, GDELT fields, Cassandra tables).
-  domain: global_news_events
+  description: Metadata catalogue for the NL2Pipeline streaming environment (Kafka topics, Spark settings, dataset fields, Cassandra tables).
+  domain: news_events_and_reviews
   timezone: UTC
 
 dataset:
@@ -11,6 +11,27 @@ dataset:
   record_format: json
   primary_event_time_field: ts
   primary_event_id_field: event_id
+
+datasets:
+  - id: gdelt
+    display_name: GDELT news events
+    source_topic: gdelt-events-raw
+    schema_ref: gdelt_schema
+    description: Global news event records with country, actor, event-code, tone, and article-volume fields.
+    common_tasks:
+      - Filter events by country, actor, tone, event code, or root-event flag.
+      - Count or average events over time windows.
+      - Store raw events or aggregated metrics in Cassandra.
+
+  - id: amazon
+    display_name: Amazon reviews
+    source_topic: amazon-reviews-raw
+    schema_ref: amazon_schema
+    description: Product review records with ratings, helpful votes, purchase verification, review text, and product category.
+    common_tasks:
+      - Filter reviews by rating, category, helpful votes, or verified-purchase status.
+      - Aggregate review counts, average ratings, or helpful-vote totals.
+      - Store review records or metrics in Cassandra.
 
 services:
   kafka:
@@ -22,6 +43,20 @@ services:
         type: source
         description: Raw GDELT event messages produced by the GDELT Kafka producer. JSON matching the GDELT schema.
         key_field: event_id
+        value_format: json
+        partitions: 3
+        retention_ms: 604800000
+        allowed_operations:
+          - read_stream
+          - filter
+          - select_columns
+          - aggregate
+
+      - name: amazon-reviews-raw
+        display_name: Raw Amazon Reviews
+        type: source
+        description: Raw Amazon review messages. JSON matching the Amazon review schema.
+        key_field: review_id
         value_format: json
         partitions: 3
         retention_ms: 604800000
@@ -52,6 +87,7 @@ services:
     packages:
       - org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1
       - com.datastax.spark:spark-cassandra-connector_2.12:3.4.1
+      - com.github.jnr:jnr-posix:3.1.15
     default_streaming_trigger: processingTime=30 seconds
     checkpoint_base_path: /tmp/spark-checkpoints/nl2pipeline
 
@@ -124,10 +160,74 @@ gdelt_schema:
       nullable: false
       description: Ingestion timestamp (UTC ISO-8601).
 
+amazon_schema:
+  description: Fields available in the amazon-reviews-raw Kafka topic. Use these exact names when filtering, selecting, or aggregating Amazon reviews.
+  fields:
+    - name: marketplace
+      type: string
+      nullable: true
+      description: Marketplace or country code for the review.
+    - name: customer_id
+      type: string
+      nullable: true
+      description: Identifier for the reviewing customer.
+    - name: review_id
+      type: string
+      nullable: false
+      description: Unique Amazon review identifier.
+    - name: product_id
+      type: string
+      nullable: false
+      description: Product identifier.
+    - name: product_parent
+      type: string
+      nullable: true
+      description: Parent product identifier.
+    - name: product_title
+      type: string
+      nullable: true
+      description: Human-readable product title.
+    - name: product_category
+      type: string
+      nullable: true
+      description: Product category.
+    - name: star_rating
+      type: int
+      nullable: true
+      description: Review star rating from 1 to 5.
+    - name: helpful_votes
+      type: int
+      nullable: true
+      description: Number of helpful votes.
+    - name: total_votes
+      type: int
+      nullable: true
+      description: Total votes on the review.
+    - name: vine
+      type: string
+      nullable: true
+      description: Whether the review is part of the Vine program.
+    - name: verified_purchase
+      type: string
+      nullable: true
+      description: Whether the review is from a verified purchase, usually Y or N.
+    - name: review_headline
+      type: string
+      nullable: true
+      description: Short review headline.
+    - name: review_body
+      type: string
+      nullable: true
+      description: Full review text.
+    - name: review_date
+      type: date
+      nullable: false
+      description: Date when the review was written.
+
 cassandra_tables:
   - name: processed_events
     display_name: Processed Events
-    description: Sink for individual GDELT event records, partitioned by (source_topic, event_date).
+    description: Generic sink for individual source records, partitioned by (source_topic, event_date).
     table_type: detail
     primary_key:
       partition_key:
@@ -146,7 +246,7 @@ cassandra_tables:
     allowed_writes:
       - append
     example_user_requests:
-      - Store individual GDELT events from the stream into Cassandra.
+      - Store individual GDELT events or Amazon reviews from the stream into Cassandra.
 
   - name: aggregated_results
     display_name: Aggregated Results
@@ -202,6 +302,7 @@ cassandra_tables:
 user_visible_catalog:
   available_kafka_topics:
     - gdelt-events-raw
+    - amazon-reviews-raw
     - pipeline-errors-dlq
 
   available_cassandra_tables:
@@ -210,10 +311,15 @@ user_visible_catalog:
 
   supported_pipeline_tasks:
     - Read real-time GDELT events from the gdelt-events-raw Kafka topic.
+    - Read Amazon reviews from the amazon-reviews-raw Kafka topic.
     - Filter events by country, event_code, actor1, actor2, tone, is_root_event, or event_date.
+    - Filter reviews by star_rating, helpful_votes, verified_purchase, product_category, review_body, or review_date.
     - Select and rename GDELT fields from the stream.
+    - Select and rename Amazon review fields from the stream.
     - Aggregate events over time windows by country, event_code, actor pair, or other dimensions.
+    - Aggregate reviews by product_category, product_id, rating, or verified_purchase status.
     - Compute counts, sums, and averages across numeric fields (tone, num_mentions, num_sources, num_articles).
+    - Compute counts, sums, and averages across review fields (star_rating, helpful_votes, total_votes).
     - Write individual event records to the processed_events Cassandra table.
     - Write windowed aggregation results to the aggregated_results Cassandra table.
 
@@ -221,6 +327,7 @@ generation_rules:
   allowed_sources:
     kafka_topics:
       - gdelt-events-raw
+      - amazon-reviews-raw
 
   allowed_sinks:
     cassandra_tables:
@@ -230,11 +337,11 @@ generation_rules:
   required_validation:
     - Generated code must only use Kafka topics listed in this metadata file.
     - Generated code must only write to Cassandra tables listed in this metadata file.
-    - Generated code must use fields defined in gdelt_schema when reading from the Kafka stream.
+    - Generated code must use fields from the schema that matches the selected Kafka topic: gdelt_schema for gdelt-events-raw or amazon_schema for amazon-reviews-raw.
     - Generated code must include Spark Kafka read configuration with bootstrap.servers=kafka:9092.
     - Generated code must include Cassandra write configuration with keyspace=nl2pipeline.
     - Streaming jobs must include a checkpoint location under /tmp/spark-checkpoints/nl2pipeline.
-    - Aggregation jobs must use watermarking or time-window logic when grouping by ts.
+    - Aggregation jobs must use watermarking or time-window logic when grouping streaming records by ts or review_date.
     - Writes to processed_events must include source_topic, event_date, event_id, payload, and ingested_at.
     - Writes to aggregated_results must include source_topic, window_start, group_key, metric_name, metric_value, and window_end.
 
@@ -242,13 +349,17 @@ generation_rules:
     - Dropping or altering Cassandra keyspaces or tables.
     - Creating new Kafka topics from generated pipeline code.
     - Writing to unknown or unlisted Cassandra tables.
-    - Using field names not present in the GDELT schema.
+    - Using field names not present in the selected dataset schema.
     - Writing to pipeline_runs (internal observability table, managed by the harness).
     - Running destructive operations.
 
 example_prompts:
   - prompt: Read GDELT events from Kafka and write each event to Cassandra.
     expected_source_topic: gdelt-events-raw
+    expected_sink_table: processed_events
+
+  - prompt: Read Amazon reviews from Kafka and write each review to Cassandra.
+    expected_source_topic: amazon-reviews-raw
     expected_sink_table: processed_events
 
   - prompt: Filter GDELT events where country is IRL and save them to Cassandra.
@@ -258,3 +369,7 @@ example_prompts:
   - prompt: Count GDELT events by country over a 1-hour window and store the result.
     expected_source_topic: gdelt-events-raw
     expected_sink_table: aggregated_results
+
+  - prompt: Filter Amazon reviews to verified purchases with star ratings of 4 or higher and save them to Cassandra.
+    expected_source_topic: amazon-reviews-raw
+    expected_sink_table: processed_events

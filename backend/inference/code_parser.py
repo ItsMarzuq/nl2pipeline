@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import re
 
-_CODE_FENCE_RE = re.compile(r"```python\s*\n(.*?)```", re.DOTALL)
+_CODE_FENCE_RE = re.compile(r"```python\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+_OPEN_CODE_FENCE_RE = re.compile(r"```python\s*\n", re.IGNORECASE)
 
 
 class ParseError(ValueError):
@@ -19,6 +20,11 @@ def extract_python(text: str) -> str:
     match = _CODE_FENCE_RE.search(text)
     if match:
         return match.group(1).rstrip()
+    open_match = _OPEN_CODE_FENCE_RE.search(text)
+    if open_match:
+        code = text[open_match.end():].rstrip()
+        if code:
+            return code
     raise ParseError(
         "Model output did not contain a ```python code block.\n"
         f"Raw output (first 400 chars):\n{text[:400]}"

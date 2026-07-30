@@ -13,7 +13,7 @@ import { getEnvironments, getRuns, streamGenerate } from './services/api';
 const FALLBACK_EXAMPLES = [
   'Read GDELT events from Kafka and write each event to Cassandra.',
   'Filter GDELT events where country is IRL and save them to Cassandra.',
-  'Count GDELT events by country over a 1-hour window and store the result in Cassandra.',
+  'Filter Amazon reviews to verified purchases with star ratings of 4 or higher and save them to Cassandra.',
 ];
 
 const BASE_STAGES = [
@@ -26,6 +26,7 @@ const BASE_STAGES = [
 ];
 
 const HISTORY_STORAGE_KEY = 'nl2pipeline.recentRuns';
+const HISTORY_LIMIT = 5;
 
 function createStages() {
   return BASE_STAGES.map((stage) => ({ ...stage }));
@@ -167,7 +168,7 @@ function normaliseRun(run) {
 function readLocalRuns() {
   try {
     const parsed = JSON.parse(window.localStorage.getItem(HISTORY_STORAGE_KEY) || '[]');
-    return asArray(parsed).map(normaliseRun).filter(Boolean);
+    return limitRuns(asArray(parsed).map(normaliseRun).filter(Boolean));
   } catch {
     return [];
   }
@@ -175,10 +176,20 @@ function readLocalRuns() {
 
 function writeLocalRuns(runs) {
   try {
-    window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(runs.slice(0, 20)));
+    window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(limitRuns(runs)));
   } catch {
     // Browser storage is only a fallback; failure should not affect generation.
   }
+}
+
+function sortRunsByCreatedAt(runs) {
+  return [...runs].sort((a, b) => (
+    new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+  ));
+}
+
+function limitRuns(runs) {
+  return sortRunsByCreatedAt(runs).slice(0, HISTORY_LIMIT);
 }
 
 function mergeRuns(...groups) {
@@ -187,9 +198,7 @@ function mergeRuns(...groups) {
     map.set(run.run_id, { ...(map.get(run.run_id) || {}), ...run });
   });
 
-  return [...map.values()].sort((a, b) => (
-    new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
-  ));
+  return sortRunsByCreatedAt([...map.values()]);
 }
 
 function isRunPassed(status) {
@@ -246,7 +255,7 @@ export default function App() {
     setHistoryError('');
 
     try {
-      const payload = await getRuns({ limit: 12, signal });
+      const payload = await getRuns({ limit: HISTORY_LIMIT, signal });
       const backendRuns = asArray(payload?.runs).map(normaliseRun).filter(Boolean);
       const localRuns = readLocalRuns();
 
@@ -255,7 +264,7 @@ export default function App() {
         setHistoryStorage('local');
         setHistoryError('Backend history storage is unavailable.');
       } else {
-        setHistoryRuns(mergeRuns(backendRuns, localRuns).slice(0, 12));
+        setHistoryRuns(limitRuns(mergeRuns(backendRuns, localRuns)));
         setHistoryStorage('cassandra');
       }
     } catch (err) {
@@ -393,9 +402,9 @@ export default function App() {
     });
 
     if (runRecord) {
-      const updatedRuns = mergeRuns([runRecord], readLocalRuns()).slice(0, 20);
+      const updatedRuns = limitRuns(mergeRuns([runRecord], readLocalRuns()));
       writeLocalRuns(updatedRuns);
-      setHistoryRuns((previous) => mergeRuns([runRecord], previous).slice(0, 12));
+      setHistoryRuns((previous) => limitRuns(mergeRuns([runRecord], previous)));
     }
   };
 

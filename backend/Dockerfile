@@ -25,7 +25,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # Pre-download Spark packages so harness spark-submit needs no network at runtime
 RUN echo "" > /tmp/dummy.py && \
     spark-submit \
-        --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1,com.datastax.spark:spark-cassandra-connector_2.12:3.4.1 \
+        --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1,com.datastax.spark:spark-cassandra-connector_2.12:3.4.1,com.github.jnr:jnr-posix:3.1.15 \
         --conf spark.jars.ivy=/opt/spark-jars \
         /tmp/dummy.py || true
 

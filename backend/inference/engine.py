@@ -7,6 +7,7 @@ import uuid
 from typing import Any, AsyncGenerator
 
 from .code_parser import ParseError, extract_python
+from .code_repair import repair_generated_code
 from .prompt_builder import build_messages, to_langchain_messages
 from ..validation.harness import run_harness, STAGE_EVENT_MAP
 from ..validation.run_log import log_run
@@ -120,7 +121,10 @@ class GenerationEngine:
             raw_output: str = response.content
 
             try:
-                code = extract_python(raw_output)
+                extracted_code = extract_python(raw_output)
+                code = repair_generated_code(extracted_code)
+                if code != extracted_code:
+                    log.info("Applied deterministic PySpark repair before validation")
             except ParseError as exc:
                 log.warning("ParseError on attempt %d: %s", attempt, exc)
                 attempt_log.append({

@@ -30,8 +30,9 @@ under the environment's checkpoint base path.
 7. Only use Kafka topics, Cassandra tables, and schema fields explicitly \
 listed in the environment description. Never invent fields, tables, or topics.
 8. Any aggregation (windowed or not) over a streaming DataFrame MUST call \
-`.withWatermark(<event_time_col>, <threshold>)` before `groupBy`, and the \
-writeStream must use `.outputMode("update")`.
+`.withWatermark(<event_time_col>, <threshold>)` before `groupBy`. Cassandra \
+streaming writes must use `.outputMode("append")`, because the Cassandra sink \
+does not support update mode.
 9. Import every `pyspark.sql.types` class used in your `StructType` schema — \
 if a field is `IntegerType()` or `BooleanType()`, that name MUST appear in the \
 `from pyspark.sql.types import ...` line. Check each `StructField` against the \
@@ -43,6 +44,22 @@ import line before finishing.
 `.withWatermark(...)`, use `col(<field>).cast(TimestampType())` — never \
 `to_timestamp()`, since that requires an extra import this project's \
 examples don't use.
+12. For PySpark boolean filters, parenthesize every comparison before using \
+`&` or `|`, for example `(col("country") == "IRL") | (col("country") == "GBR")`. \
+For multiple allowed values on the same field, prefer \
+`col("country").isin("IRL", "GBR")`. Never write `col("x") == "A" | col("x") == "B"`, \
+and never call `.or(...)` or `.and(...)`.
+13. When selecting fields from a window aggregation, use \
+`col("window.start")` and `col("window.end")`. Never call `window.col(...)`.
+14. If the request asks for multiple aggregation metrics, write one row per \
+metric into `aggregated_results` using `metric_name` and `metric_value`; do \
+not compute an extra metric column and then drop it.
+15. For Amazon reviews written to `processed_events`, read from \
+`amazon-reviews-raw`, parse `amazon_schema`, map `review_date` to the \
+Cassandra column `event_date`, and map `review_id` to the Cassandra column \
+`event_id`. Do not write columns named `review_date` or `review_id` to \
+`processed_events`. Amazon `vine` and `verified_purchase` are strings such as \
+`Y` or `N`, not booleans.
 
 Worked example 1 — read raw events and write each one to Cassandra:
 
@@ -157,7 +174,7 @@ query = (
     .option("keyspace", "nl2pipeline")
     .option("table", "aggregated_results")
     .option("checkpointLocation", "/tmp/spark-checkpoints/nl2pipeline/aggregated_results")
-    .outputMode("update")
+    .outputMode("append")
     .start()
 )
 

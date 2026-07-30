@@ -33,7 +33,7 @@ export async function getEnvironments(signal) {
   return response.json();
 }
 
-export async function getRuns({ limit = 12, signal } = {}) {
+export async function getRuns({ limit = 5, signal } = {}) {
   const params = new URLSearchParams({ limit: String(limit) });
   const response = await fetch(`${API_BASE_URL}/runs?${params.toString()}`, { signal, headers: TUNNEL_HEADERS });
   if (!response.ok) {

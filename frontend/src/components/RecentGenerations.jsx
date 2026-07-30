@@ -1,5 +1,7 @@
 import { Check, Clock3, History, RefreshCw, X } from 'lucide-react';
 
+const HISTORY_DISPLAY_LIMIT = 5;
+
 function isPassed(status) {
   return ['pass', 'passed', 'success', 'successful', 'ok'].includes(String(status || '').toLowerCase());
 }
@@ -29,6 +31,14 @@ function shortId(runId) {
   return String(runId || '').slice(0, 8) || 'local';
 }
 
+function latestRuns(runs) {
+  return [...(Array.isArray(runs) ? runs : [])]
+    .sort((a, b) => (
+      new Date(b?.created_at || 0).getTime() - new Date(a?.created_at || 0).getTime()
+    ))
+    .slice(0, HISTORY_DISPLAY_LIMIT);
+}
+
 export default function RecentGenerations({
   runs,
   loading,
@@ -37,6 +47,8 @@ export default function RecentGenerations({
   onRefresh,
   onSelectRun,
 }) {
+  const visibleRuns = latestRuns(runs);
+
   return (
     <section className="panel history-panel">
       <div className="history-heading">
@@ -53,21 +65,21 @@ export default function RecentGenerations({
       {error && <div className="history-warning">{error}</div>}
 
       <div className="history-list">
-        {loading && !runs.length && (
+        {loading && !visibleRuns.length && (
           <div className="history-empty">
             <History size={18} />
             <span>Loading recent runs...</span>
           </div>
         )}
 
-        {!loading && !runs.length && (
+        {!loading && !visibleRuns.length && (
           <div className="history-empty">
             <History size={18} />
             <span>No completed runs yet.</span>
           </div>
         )}
 
-        {runs.map((run) => {
+        {visibleRuns.map((run) => {
           const passed = isPassed(run.status);
           return (
             <button type="button" key={run.run_id} onClick={() => onSelectRun(run)}>

@@ -918,6 +918,32 @@ pre {
   padding-top: 0;
 }
 
+.dataset-list li {
+  gap: 6px;
+}
+
+.dataset-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dataset-title code {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-soft);
+  color: var(--accent-hover);
+  padding: 3px 6px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.dataset-list small {
+  color: var(--subtle);
+  font-size: 11px;
+}
+
 .resource-card strong {
   font-size: 13px;
 }
@@ -971,6 +997,20 @@ pre {
 
 .prominent-fields code {
   background: #f3f7fb;
+}
+
+.schema-group-list {
+  display: grid;
+  gap: 12px;
+}
+
+.schema-group {
+  display: grid;
+  gap: 7px;
+}
+
+.schema-group strong {
+  color: var(--text);
 }
 
 .schema-resource {

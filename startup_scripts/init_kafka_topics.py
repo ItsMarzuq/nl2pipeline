@@ -36,6 +36,16 @@ TOPICS = [
         },
     },
     {
+        "name": "amazon-reviews-raw",
+        "partitions": 3,
+        "replication_factor": 1,
+        "config": {
+            "retention.ms": "604800000",    # 7 days
+            "cleanup.policy": "delete",
+            "max.message.bytes": "5242880", # 5 MB
+        },
+    },
+    {
         "name": "pipeline-errors-dlq",
         "partitions": 1,
         "replication_factor": 1,

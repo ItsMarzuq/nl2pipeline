@@ -131,8 +131,10 @@ def _serialise_run(row) -> dict:
 
 def _list_runs(session, limit: int) -> list[dict]:
     # pipeline_runs is an observability table keyed by run_id, so list queries
-    # are intentionally small and sorted in the API for the demo history panel.
-    fetch_limit = min(max(limit * 3, limit), 300)
+    # are sorted in the API for the demo history panel. Cassandra cannot order
+    # this table by created_at, so over-fetch enough rows to avoid hiding the
+    # newest runs when a small UI limit is requested.
+    fetch_limit = min(max(limit * 10, 100), 500)
     rows = session.execute(
         f"""
         SELECT run_id, nl_prompt, generated_code, status, error_msg,
@@ -182,7 +184,7 @@ async def get_environments():
 
 
 @app.get("/runs")
-async def list_runs(request: Request, limit: int = Query(20, ge=1, le=100)):
+async def list_runs(request: Request, limit: int = Query(5, ge=1, le=100)):
     session = getattr(request.app.state, "cassandra_session", None)
     if session is None:
         return {"storage": "unavailable", "runs": []}

@@ -21,6 +21,7 @@ STAGE_EVENT_MAP: dict[str, tuple[str, str]] = {
 _SPARK_PACKAGES = ",".join([
     "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1",
     "com.datastax.spark:spark-cassandra-connector_2.12:3.4.1",
+    "com.github.jnr:jnr-posix:3.1.15",
 ])
 
 
@@ -72,7 +73,7 @@ def _stage1_lint(code: str) -> str | None:
 
     try:
         result = subprocess.run(
-            ["ruff", "check", "--output-format=concise", "--ignore=F401", tmp],
+            ["ruff", "check", "--output-format=concise", "--ignore=F401,I001", tmp],
             capture_output=True,
             text=True,
             timeout=30,

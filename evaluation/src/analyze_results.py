@@ -29,8 +29,6 @@ def normalise_bool(series: pd.Series) -> pd.Series:
         "false": 0.0,
         "1": 1.0,
         "0": 0.0,
-        1: 1.0,
-        0: 0.0,
     }
     return series.map(mapping)
 

@@ -13,7 +13,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 RUN /opt/spark/bin/spark-submit \
     --packages \
         org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1,\
-        com.datastax.spark:spark-cassandra-connector_2.12:3.4.1 \
+        com.datastax.spark:spark-cassandra-connector_2.12:3.4.1,\
+        com.github.jnr:jnr-posix:3.1.15 \
     --class org.apache.spark.examples.SparkPi \
     /opt/spark/examples/jars/spark-examples_2.12-3.5.1.jar 1 \
     > /dev/null 2>&1 || true
