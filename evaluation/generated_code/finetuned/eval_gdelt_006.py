@@ -1,11 +1,95 @@
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, avg
+from pyspark.sql.functions import (
+    abs,
+    array_contains,
+    coalesce,
+    col,
+    concat,
+    concat_ws,
+    current_timestamp,
+    date_format,
+    dayofweek,
+    from_json,
+    isnan,
+    lit,
+    length,
+    lower,
+    month,
+    regexp_replace,
+    round,
+    size,
+    split,
+    substring,
+    to_date,
+    trim,
+    upper,
+    when,
+    year,
+)
+from pyspark.sql.types import IntegerType, StringType, StructField, StructType
 
-spark = SparkSession.builder.appName('CrossBorderEvents').getOrCreate()
+spark = (
+    SparkSession.builder
+    .appName("nl2pipeline_job")
+    .config("spark.cassandra.connection.host", "cassandra")
+    .getOrCreate()
+)
 
-df = spark.read.csv('data/events_sample.csv', header=True)
+schema = StructType([
+    StructField("event_id", StringType(), False),
+    StructField("event_date", StringType(), False),
+    StructField("actor1", StringType(), True),
+    StructField("actor2", StringType(), True),
+    StructField("event_code", StringType(), True),
+    StructField("country", StringType(), True),
+    StructField("lat", DoubleType(), True),
+    StructField("lon", DoubleType(), True),
+    StructField("tone", DoubleType(), True),
+    StructField("num_mentions", IntegerType(), True),
+    StructField("num_sources", IntegerType(), True),
+    StructField("num_articles", IntegerType(), True),
+    StructField("is_root_event", BooleanType(), True),
+    StructField("ts", StringType(), False),
+])
 
-cross_border_df = df.filter((col('actor1_country') != '').and_(col('actor2_country') != '') and col('actor1_country') != col('actor2_country'))
-negative_tone_df = cross_border_df.groupBy('event_id').agg(avg(col('avg_tone')).alias('average_tone')).filter(col('average_tone') < 0)
+raw = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "kafka:9092")
+    .option("subscribe", "gdelt-events-raw")
+    .option("startingOffsets", "earliest")
+    .load()
+)
 
-negative_tone_df.write.csv('output/negative_crossborder_events.csv', header=True)
+parsed = raw.select(
+    col("value").cast("string").alias("payload"),
+    from_json(col("value").cast("string"), schema).alias("data"),
+)
+
+flat = parsed.select("payload", "data.*")
+
+# actor1_country and actor2_country are nullable but feed event_date,
+# a Cassandra partition-key column — a null there is rejected at write time.
+filtered = flat.filter(
+    (col("actor1_country").isNotNull()) &
+    (col("actor2_country").isNotNull()) &
+    (col("actor1_country") != col("actor2_country"))
+)
+
+query = (
+    filtered.select(
+        lit("gdelt-events-raw").alias("source_topic"),
+        to_date("data.event_date").alias("event_date"),
+        col("data.event_id").alias("event_id"),
+        col("payload"),
+        current_timestamp().alias("ingested_at"),
+    )
+    .writeStream
+    .format("org.apache.spark.sql.cassandra")
+    .option("keyspace", "nl2pipeline")
+    .option("table", "processed_events")
+    .option("checkpointLocation", "/tmp/spark-checkpoints/nl2pipeline/job_713845960b")
+    .outputMode("append")
+    .start()
+)
+
+query.awaitTermination()

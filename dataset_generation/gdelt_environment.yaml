@@ -1,64 +1,101 @@
 project: NL2Pipeline
 dataset: GDELT
 
+# NOTE: This file must match the *real* runtime environment, which is:
+#   - backend/metadata.yaml            (ground-truth schema served to the model at inference time)
+#   - gdelt_kafka_ingestion/app/gdelt_mapper.py (EXPECTED_FIELDS actually published to Kafka)
+#   - startup_scripts/init_cassandra.py (actual Cassandra DDL)
+# There is no static data/gdelt/gdelt_events_sample.csv anywhere in this project —
+# GDELT events only ever exist as JSON messages on the gdelt-events-raw Kafka topic.
+
 input_data:
   name: gdelt_events
-  type: csv
-  path: data/gdelt/gdelt_events_sample.csv
-  description: GDELT event records used for NL2Pipeline training.
+  type: kafka_stream
+  topic: gdelt-events-raw
+  bootstrap_servers: kafka:9092
+  value_format: json
+  description: >
+    Live GDELT event messages published to the gdelt-events-raw Kafka topic by
+    the GDELT producer. Read with spark.readStream.format("kafka") and parsed
+    with from_json against the schema below — there is no batch CSV source.
   columns:
-    - global_event_id
+    - event_id
     - event_date
-    - actor1_country
-    - actor2_country
-    - actor1_type1
-    - actor2_type1
+    - actor1
+    - actor2
     - event_code
-    - event_base_code
-    - event_root_code
-    - quad_class
-    - goldstein_scale
+    - country
+    - lat
+    - lon
+    - tone
     - num_mentions
     - num_sources
     - num_articles
-    - avg_tone
-    - action_country
-    - action_location
-    - action_lat
-    - action_long
-    - source_url
+    - is_root_event
+    - ts
+
+column_descriptions:
+  event_id: Unique GDELT global event identifier (string).
+  event_date: Date of the event, YYYY-MM-DD (string).
+  actor1: First actor involved in the event, may be null (string).
+  actor2: Second actor involved in the event, may be null (string).
+  event_code: GDELT CAMEO event type code (string).
+  country: Country code of the event location, may be null (string).
+  lat: Latitude of the event location, may be null (double).
+  lon: Longitude of the event location, may be null (double).
+  tone: Average emotional tone of related news coverage, may be null (double).
+  num_mentions: Number of mentions of the event, may be null (int).
+  num_sources: Number of unique sources reporting the event, may be null (int).
+  num_articles: Number of articles related to the event, may be null (int).
+  is_root_event: Whether the event is marked as a root event (boolean).
+  ts: Ingestion timestamp, UTC ISO-8601 string.
 
 processing:
   engine: apache_spark
   language: python
   library: pyspark
+  mode: structured_streaming
+  spark_master: spark://spark:7077
+  packages:
+    - org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1
+    - com.datastax.spark:spark-cassandra-connector_2.12:3.4.1
+  checkpoint_base_path: /tmp/spark-checkpoints/nl2pipeline
 
 allowed_outputs:
-  local_parquet:
-    path: outputs/gdelt/
-
-  local_csv:
-    path: outputs/gdelt_csv/
-
   cassandra:
     keyspace: nl2pipeline
+    connection_host: cassandra
     tables:
-      gdelt_country_counts:
+      processed_events:
+        description: Sink for individual GDELT event records, partitioned by (source_topic, event_date).
+        write_mode: append
         columns:
-          country: text
-          event_count: int
+          source_topic: text
+          event_date: date
+          event_id: text
+          payload: text
+          ingested_at: timestamp
 
-      gdelt_daily_counts:
+      aggregated_results:
+        description: >
+          Sink for Spark windowed-aggregation output, partitioned by (source_topic, window_start).
+          group_key stores the aggregation dimension (e.g. "country=IRL"); metric_name
+          stores the measure (e.g. "avg_tone", "event_count").
+        write_mode: append
         columns:
-          event_date: text
-          event_count: int
+          source_topic: text
+          window_start: timestamp
+          group_key: text
+          metric_name: text
+          metric_value: float
+          window_end: timestamp
 
-      gdelt_tone_summary:
-        columns:
-          country: text
-          avg_tone: float
-
-      gdelt_event_code_summary:
-        columns:
-          event_code: text
-          event_count: int
+generation_rules:
+  - Generated code must use spark.readStream.format("kafka") to read from gdelt-events-raw — never a batch spark.read.csv/json call, since no static file exists.
+  - Generated code must parse the Kafka value with from_json against a StructType matching the columns listed above.
+  - Generated code must only reference the exact column names listed above — never invented or legacy names (e.g. never actor1_type1, avg_tone, global_event_id, quad_class, goldstein_scale).
+  - Any Cassandra write must use .format("org.apache.spark.sql.cassandra") and only target processed_events or aggregated_results.
+  - Every writeStream must set a unique .option("checkpointLocation", ...) under /tmp/spark-checkpoints/nl2pipeline.
+  - Windowed aggregations must call .withWatermark(...) before .groupBy(window(...), ...) and use .outputMode("append") — the Cassandra connector's streaming sink does not support "update" mode (verified against the live stack).
+  - If the groupBy field is nullable (e.g. country, event_code), filter out nulls before aggregating — group_key is a Cassandra clustering-key column and rejects null at write time.
+  - Non-aggregated event writes should use .outputMode("append").

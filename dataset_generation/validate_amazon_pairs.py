@@ -42,6 +42,8 @@ VALID_CATEGORIES = {
     "data_quality",
     "spark_to_parquet",
     "spark_to_cassandra",
+    "streaming_ingestion",
+    "streaming_aggregation",
 }
 
 VALID_DIFFICULTIES = {
@@ -49,6 +51,28 @@ VALID_DIFFICULTIES = {
     "medium",
     "hard",
 }
+
+# Columns that exist mechanically on any Spark Structured Streaming Kafka
+# read (spark.readStream.format("kafka").load()) regardless of the Amazon
+# payload schema — these are not Amazon data columns and are always allowed.
+KAFKA_STRUCTURAL_COLUMNS = {
+    "value",
+    "key",
+    "topic",
+    "partition",
+    "offset",
+    "timestamp",
+    "timestampType",
+}
+
+# Struct aliases used by streaming pipelines in this project (see
+# generate_amazon_streaming_pairs.py): "data" is the from_json-parsed Amazon
+# struct, "window" is the struct produced by the window() function. A
+# dotted reference like "data.star_rating" or "window.start" is checking a
+# real field (validated against allowed_columns) or a fixed window
+# sub-field ("start"/"end"), not an invented top-level column.
+STRUCT_ALIASES = {"data", "window"}
+WINDOW_STRUCT_FIELDS = {"start", "end"}
 
 
 def load_allowed_columns() -> List[str]:
@@ -481,6 +505,28 @@ def extract_referenced_columns(
     return referenced_columns, defined_columns
 
 
+def _is_allowed_reference(
+    column: str,
+    allowed_set: Set[str],
+) -> bool:
+    if column in allowed_set or column in KAFKA_STRUCTURAL_COLUMNS:
+        return True
+
+    if "." in column:
+        prefix, _, suffix = column.rpartition(".")
+
+        if prefix in STRUCT_ALIASES:
+            if suffix == "*":
+                return True
+
+            if prefix == "window":
+                return suffix in WINDOW_STRUCT_FIELDS
+
+            return suffix in allowed_set
+
+    return False
+
+
 def validate_amazon_columns(
     code: str,
     allowed_columns: List[str],
@@ -496,7 +542,7 @@ def validate_amazon_columns(
     invalid_columns = sorted(
         column
         for column in referenced_columns
-        if column not in allowed_set
+        if not _is_allowed_reference(column, allowed_set)
     )
 
     if invalid_columns:
@@ -558,11 +604,18 @@ def run_ruff(
             encoding="utf-8",
         )
 
+        # --isolated + no --config: matches the real backend's invocation
+        # (backend/validation/harness.py's _stage1_lint runs `ruff check
+        # --ignore=F401` with no config file present) — ruff's full default
+        # rule set, not RUFF_CONFIG's narrower E4,E7,E9,F,W605. That
+        # narrower set silently passed code (e.g. I001 unsorted imports)
+        # the real backend then rejected at inference time.
         command = [
             *ruff_command,
             "check",
-            "--config",
-            str(RUFF_CONFIG),
+            "--isolated",
+            "--ignore",
+            "F401",
             "--output-format",
             "concise",
             str(script_path),
@@ -653,11 +706,6 @@ def main() -> None:
     print("=" * 70)
     print("AMAZON JSONL DATASET VALIDATOR")
     print("=" * 70)
-
-    if not RUFF_CONFIG.exists():
-        raise FileNotFoundError(
-            f"Missing Ruff configuration file: {RUFF_CONFIG}"
-        )
 
     allowed_columns = load_allowed_columns()
     expected_input_path = load_expected_input_path()

@@ -22,7 +22,9 @@ CATEGORIES = [
     "sentiment_analysis",
     "data_quality",
     "spark_to_parquet",
-    "spark_to_cassandra"
+    "spark_to_cassandra",
+    "streaming_ingestion",
+    "streaming_aggregation",
 ]
 
 DIFFICULTIES = ["easy", "medium", "hard"]
@@ -61,26 +63,31 @@ SEED_IDEAS = {
         "Write category review counts to Cassandra storage environment",
         "Write high helpful vote summaries directly to Cassandra targets",
         "Write verified purchase records straight to Cassandra clusters"
+    ],
+    "streaming_ingestion": [
+        "Continuously capture live reviews for a specific product category and store each one in Cassandra as it arrives",
+        "Stream in reviews with a low star rating and persist them in real time for quality monitoring",
+        "Watch the live feed for verified-purchase reviews and save them as they happen",
+        "Ingest the live review stream and keep only well-corroborated reviews (many helpful votes)",
+        "Set up real-time capture of reviews that are missing product metadata, for data-quality monitoring"
+    ],
+    "streaming_aggregation": [
+        "Continuously compute the average star rating per product category over rolling time windows",
+        "Track a live rolling count of reviews per product category and update the totals in real time",
+        "Maintain an up-to-date rolling average of helpful votes per category as new reviews stream in",
+        "Compute a live count of verified-purchase reviews per category updated every few minutes",
+        "Track how many low-rating reviews are streaming in per category, updated continuously"
     ]
 }
 
 
 def load_environment_text() -> str:
     if not ENV_FILE.exists():
-        default_env = {
-            "environment": {
-                "engine": "spark",
-                "input_path": "data/amazon/amazon_reviews_sample.csv",
-                "available_columns": [
-                    "marketplace", "customer_id", "review_id", "product_id", 
-                    "product_parent", "product_title", "product_category", 
-                    "star_rating", "helpful_votes", "total_votes", "vine", 
-                    "verified_purchase", "review_headline", "review_body", "review_date"
-                ]
-            }
-        }
-        with open(ENV_FILE, "w", encoding="utf-8") as f:
-            yaml.dump(default_env, f, sort_keys=False)
+        raise FileNotFoundError(
+            f"Missing {ENV_FILE} — this must describe the real Kafka-streaming "
+            "environment (see amazon_environment.yaml's header comment). There is "
+            "no batch CSV fallback: Amazon reviews only exist as Kafka messages."
+        )
 
     with open(ENV_FILE, "r", encoding="utf-8") as f:
         env = yaml.safe_load(f)
@@ -100,12 +107,30 @@ The project uses the following environment metadata:
 
 {environment_text}
 
+### ARCHITECTURE
+The Amazon source is a live Kafka topic (amazon-reviews-raw), not a batch file — every
+"assistant" answer must be a PySpark Structured Streaming job: spark.readStream.format("kafka"),
+parse the JSON value with from_json against a StructType built from the columns listed in the
+environment metadata, then filter/aggregate/write.
+
+STREAMING RULES:
+- Every writeStream needs a unique .option("checkpointLocation", ...) under
+  /tmp/spark-checkpoints/nl2pipeline.
+- Windowed aggregations must call .withWatermark(...) before .groupBy(window(...), ...) and use
+  .outputMode("append") — the Cassandra connector's streaming sink does not support "update" mode
+  (verified against the live stack). append is still correct with a watermark: Spark emits each
+  window's final result once the watermark passes its end.
+- If the groupBy field is nullable (e.g. product_category, star_rating), filter out nulls before
+  aggregating — group_key is a Cassandra clustering-key column and rejects null at write time.
+- Any Cassandra write must use .format("org.apache.spark.sql.cassandra") and only target the
+  processed_events or aggregated_results tables listed in the environment metadata.
+
 Generation constraints:
 - Dataset must be Amazon reviews only.
 - Use only columns listed in the environment metadata.
-- Use only paths listed in the environment metadata.
-- Generate Python PySpark code.
-- Assume the SparkSession is available as `spark` and the DataFrame is already loaded as a variable named `df`.
+- Use only the Kafka topic and Cassandra tables listed in the environment metadata — never a
+  local file path, since no batch CSV source exists for Amazon in this project.
+- Generate Python PySpark Structured Streaming code.
 - Use PySpark functions (from pyspark.sql.functions) elegantly where needed.
 - The assistant code should be complete and self-contained.
 - Do not include markdown in the assistant code.
@@ -128,11 +153,11 @@ Return JSON in exactly this structure:
   "difficulty": "{difficulty}",
   "source_dataset": "amazon",
   "user": "natural language pipeline request here",
-  "assistant": "complete PySpark code here",
+  "assistant": "complete PySpark Structured Streaming code here, reading from the amazon-reviews-raw Kafka topic",
   "metadata": {{
-    "input_path": "data/amazon/amazon_reviews_sample.csv",
+    "input_path": "kafka:amazon-reviews-raw",
     "processing_engine": "spark",
-    "output_type": "parquet, csv, or cassandra",
+    "output_type": "cassandra",
     "main_operation": "{category}"
   }}
 }}

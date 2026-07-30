@@ -1,25 +1,80 @@
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, when, count
+from pyspark.sql.functions import col, count, from_json, lit, window
+from pyspark.sql.types import (
+    IntegerType,
+    StringType,
+    StructField,
+    StructType,
+    TimestampType,
+)
 
-spark = SparkSession.builder.appName('SentimentAnalysis').getOrCreate()
+spark = (
+    SparkSession.builder
+    .appName("nl2pipeline_job")
+    .config("spark.cassandra.connection.host", "cassandra")
+    .getOrCreate()
+)
 
-df = spark.read.csv('data/input/reviews_sample.csv', header=True)
+schema = StructType([
+    StructField("review_id", StringType(), False),
+    StructField("customer_id", StringType(), True),
+    StructField("product_id", StringType(), False),
+    StructField("product_parent", StringType(), True),
+    StructField("product_title", StringType(), True),
+    StructField("product_category", StringType(), True),
+    StructField("star_rating", IntegerType(), True),
+    StructField("helpful_votes", IntegerType(), True),
+    StructField("total_votes", IntegerType(), True),
+    StructField("vine", StringType(), True),
+    StructField("verified_purchase", StringType(), True),
+    StructField("review_headline", StringType(), True),
+    StructField("review_body", StringType(), True),
+    StructField("marketplace", StringType(), True),
+    StructField("review_date", StringType(), True),
+    StructField("ts", StringType(), False),
+])
 
-positive_keywords = ['great', 'love', 'excellent']
-negative_keywords = ['broken', 'disappointed', 'terrible']
+raw = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "kafka:9092")
+    .option("subscribe", "amazon-reviews-raw")
+    .option("startingOffsets", "earliest")
+    .load()
+)
 
-def classify_sentiment(row):
-    text_lower = row['review_body'].lower()
-    if any(keyword in text_lower for keyword in positive_keywords):
-        return 'positive'
-    elif any(keyword in text_lower for keyword in negative_keywords):
-        return 'negative'
-    else:
-        return 'neutral'
+events = (
+    raw.select(from_json(col("value").cast("string"), schema).alias("data"))
+    .select("data.*")
+    .withColumn("event_ts", col("ts").cast(TimestampType()))
+)
 
-df_with_sentiment = df.withColumn('sentiment', classify_sentiment(col('review_body')))
+filtered = events.filter(
+    col("review_date").isNotNull()
+)
 
-label_counts = df_with_sentiment.groupBy('sentiment').agg(count('sentiment').alias('count'))
+agg = (
+    filtered
+    .withWatermark("event_ts", "10 minutes")
+    .groupBy(window(col("event_ts"), "1 hour"), col("review_date"))
+    .agg(count(col("label")).alias("metric_value"))
+    .select(
+        lit("amazon-reviews-raw").alias("source_topic"),
+        col("window.start").alias("window_start"),
+        col("review_date").alias("group_key"),
+        lit("label_count").alias("metric_name"),
+        col("metric_value"),
+        col("window.end").alias("window_end"),
+    )
+)
 
-label_counts.write.mode('overwrite').csv('outputs/cassandra')
-label_counts.write.format('org.apache.spark.sql.cassandra').options(table='sentiment_labels', keyspace='your_keyspace_name').mode('append').save()
+query = (
+    agg.writeStream
+    .format("org.apache.spark.sql.cassandra")
+    .option("keyspace", "nl2pipeline")
+    .option("table", "aggregated_results")
+    .option("checkpointLocation", "/tmp/spark-checkpoints/nl2pipeline/job_1765834093.2b0f2d1e2a")
+    .outputMode("append")
+    .start()
+)
+
+query.awaitTermination()

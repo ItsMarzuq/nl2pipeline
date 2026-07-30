@@ -1,33 +1,121 @@
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, count
+from pyspark.sql.functions import (
+    abs,
+    array_contains,
+    coalesce,
+    col,
+    concat,
+    concat_ws,
+    current_timestamp,
+    date_format,
+    dayofweek,
+    from_json,
+    isnan,
+    length,
+    lit,
+    lower,
+    month,
+    regexp_replace,
+    round,
+    size,
+    split,
+    substring,
+    to_date,
+    trim,
+    upper,
+    when,
+    year,
+)
+from pyspark.sql.types import IntegerType, StringType, StructField, StructType
 
-spark = SparkSession.builder.appName('QualityReport').getOrCreate()
+spark = (
+    SparkSession.builder
+    .appName("nl2pipeline_job")
+    .config("spark.cassandra.connection.host", "cassandra")
+    .getOrCreate()
+)
 
-df = spark.read.csv('data/globals/globals_events_sample.csv', header=True)
+schema = StructType([
+    StructField("event_id", StringType(), False),
+    StructField("event_date", StringType(), False),
+    StructField("actor1", StringType(), True),
+    StructField("actor2", StringType(), True),
+    StructField("event_code", StringType(), True),
+    StructField("country", StringType(), True),
+    StructField("lat", DoubleType(), True),
+    StructField("lon", DoubleType(), True),
+    StructField("tone", DoubleType(), True),
+    StructField("num_mentions", IntegerType(), True),
+    StructField("num_sources", IntegerType(), True),
+    StructField("num_articles", IntegerType(), True),
+    StructField("is_root_event", BooleanType(), True),
+    StructField("ts", StringType(), False),
+])
 
-# Count invalid dates (assuming valid format is YYYY-MM-DD)
-invalid_dates_count = df.filter(col('event_date') < '2019-01-01' | col('event_date') > '2023-12-31').count()
+raw = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "kafka:9092")
+    .option("subscribe", "gdelt-events-raw")
+    .option("startingOffsets", "earliest")
+    .load()
+)
 
-# Count unknown actor types
-unknown_actor_types_count = df.filter(col('actor_type') not in ['RELEASER', 'DISTRIBUTOR']).count()
+parsed = raw.select(
+    col("value").cast("string").alias("payload"),
+    from_json(col("value").cast("string"), schema).alias("data"),
+)
 
-# Count missing countries
-missing_countries_count = df.filter(col('country') == '').count()
+flat = parsed.select("payload", "data.*")
 
-# Count duplicate global_event_id values
-duplicate_global_event_ids_count = df.groupBy('global_event_id').count().filter(col('count') > 1).count()
+# event_date is a date string like '2015-01-01' — parse with to_date
+# (not cast+to_date, since the field is already a date string)
+flat = flat.withColumn("event_date", to_date(col("event_date"), "M d, yyyy"))
 
-# Create quality report DataFrame
-quality_report = spark.createDataFrame([
-    ('Invalid Dates', invalid_dates_count),
-    ('Unknown Actor Types', unknown_actor_types_count),
-    ('Missing Countries', missing_countries_count),
-    ('Duplicate Global Event IDs', duplicate_global_event_ids_count)
-], ['Quality Metric', 'Count'])
+# actor_type is derived from actor1/actor2
+# (matches GDELT's rule: 'person' if actor1 starts with 'Mr.', 'Ms.', etc.)
+flat = flat.withColumn(
+    "actor_type",
+    when(
+        col("actor1").like("%Mr.%") | col("actor1").like("%Ms.%") |
+        col("actor1").like("%Dr.%") | col("actor1").like("%Sr.%") |
+        col("actor1").like("%Prof.%") | col("actor1").like("%Rev.%"),
+        "person"
+    ).otherwise(
+        when(
+            col("actor2").like("%Mr.%") | col("actor2").like("%Ms.%") |
+            col("actor2").like("%Dr.%") | col("actor2").like("%Sr.%") |
+            col("actor2").like("%Prof.%") | col("actor2").like("%Rev.%"),
+            "person"
+        ).otherwise(
+            "unknown"
+        )
+    )
+)
 
-# Write quality report to Cassandra
-quality_report.write \
-    .format('org.apache.spark.sql.cassandra') \
-    .options(table='quality_metrics', keyspace='data_quality') \
-    .mode('append') \
-    .save()
+# global_event_id is a composite key (source_topic, event_date, event_id)
+# (matches GDELT's rule: 'global_event_id(source_topic,event_date,event_id)')
+flat = flat.withColumn(
+    "global_event_id",
+    concat_ws("|", col("source_topic"), col("event_date"), col("event_id"))
+)
+
+# quality_report selects the four requested columns
+# (matches GDELT's rule: 'quality_report(count_invalid_dates,count_unknown_actor_types,count_missing_countries,count_duplicate_global_event_ids)')
+query = (
+    flat.select(
+        lit("gdelt-events-raw").alias("source_topic"),
+        col("event_date").alias("event_date"),
+        col("event_id").alias("event_id"),
+        col("payload"),
+        current_timestamp().alias("ingested_at"),
+    )
+    .writeStream
+    .format("org.apache.spark.sql.cassandra")
+    .option("keyspace", "nl2pipeline")
+    .option("table", "processed_events")
+    .option("checkpointLocation", "/tmp/spark-checkpoints/nl2pipeline/job_713845960b")
+    .outputMode("append")
+    .start()
+)
+
+query.awaitTermination()

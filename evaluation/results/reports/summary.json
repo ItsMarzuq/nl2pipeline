@@ -3,11 +3,11 @@
     "n": 100,
     "generation_success_pct": 100.0,
     "syntax_accuracy_pct": 80.0,
-    "ruff_pass_rate_pct": 3.0,
-    "metadata_accuracy_pct": null,
+    "ruff_pass_rate_pct": 0.0,
+    "metadata_accuracy_pct": 2.56,
     "mean_code_continuity_pct": 81.4,
-    "execution_accuracy_pct": null,
-    "cassandra_pass_rate_pct": null,
+    "execution_accuracy_pct": 10.0,
+    "cassandra_pass_rate_pct": 100.0,
     "median_wall_latency_seconds": 53.0578,
     "mean_tokens_per_second": 14.3142
   },
@@ -15,12 +15,78 @@
     "n": 100,
     "generation_success_pct": 100.0,
     "syntax_accuracy_pct": 98.0,
-    "ruff_pass_rate_pct": 31.0,
+    "ruff_pass_rate_pct": 0.0,
     "metadata_accuracy_pct": null,
     "mean_code_continuity_pct": 57.4,
-    "execution_accuracy_pct": null,
+    "execution_accuracy_pct": 0.0,
     "cassandra_pass_rate_pct": null,
     "median_wall_latency_seconds": 7.2687,
     "mean_tokens_per_second": 26.9788
+  },
+  "gpt4o": {
+    "n": 100,
+    "generation_success_pct": 100.0,
+    "syntax_accuracy_pct": 100.0,
+    "ruff_pass_rate_pct": 0.0,
+    "metadata_accuracy_pct": 97.0,
+    "mean_code_continuity_pct": 93.8,
+    "execution_accuracy_pct": 32.0,
+    "cassandra_pass_rate_pct": 100.0,
+    "median_wall_latency_seconds": 6.2033,
+    "mean_tokens_per_second": 96.3396
+  },
+  "significance": {
+    "base_vs_finetuned": {
+      "syntax_pass": {
+        "n_paired": 100,
+        "base_only_pass": 1,
+        "finetuned_only_pass": 19,
+        "both_pass": 79,
+        "neither_pass": 1,
+        "p_value": 4e-05,
+        "significant_at_0.05": true
+      },
+      "execution_pass": {
+        "n_paired": 100,
+        "base_only_pass": 10,
+        "finetuned_only_pass": 0,
+        "both_pass": 0,
+        "neither_pass": 90,
+        "p_value": 0.001953,
+        "significant_at_0.05": true
+      },
+      "latency_wilcoxon": {
+        "n_paired": 100,
+        "statistic": 0.0,
+        "p_value": 0.0,
+        "significant_at_0.05": true
+      }
+    },
+    "finetuned_vs_gpt4o": {
+      "syntax_pass": {
+        "n_paired": 100,
+        "finetuned_only_pass": 0,
+        "gpt4o_only_pass": 2,
+        "both_pass": 98,
+        "neither_pass": 0,
+        "p_value": 0.5,
+        "significant_at_0.05": false
+      },
+      "execution_pass": {
+        "n_paired": 100,
+        "finetuned_only_pass": 0,
+        "gpt4o_only_pass": 32,
+        "both_pass": 0,
+        "neither_pass": 68,
+        "p_value": 0.0,
+        "significant_at_0.05": true
+      },
+      "latency_wilcoxon": {
+        "n_paired": 100,
+        "statistic": 1297.0,
+        "p_value": 2.4e-05,
+        "significant_at_0.05": true
+      }
+    }
   }
 }

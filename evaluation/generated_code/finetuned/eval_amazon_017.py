@@ -1,31 +1,79 @@
-from pyspark.sql.functions import col, avg, count
-
-# Calculate total helpful votes per product
-df_with_votes = df.groupBy('product_id').agg(
-    sum(col('helpful_votes')).alias('total_helpful_votes')
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import col, count, from_json, lit, window, avg
+from pyspark.sql.types import (
+    IntegerType,
+    StringType,
+    StructField,
+    StructType,
+    TimestampType,
 )
 
-# Join with the original dataframe to get review_count and average_rating
-result_df = df.withColumn('review_count', count('*').over(Window.partitionBy('product_id'))) \
-              .groupBy('product_id') \
-              .agg(avg(col('star_rating')).alias('average_rating'), count('*').alias('review_count'))
+spark = (
+    SparkSession.builder
+    .appName("nl2pipeline_job")
+    .config("spark.cassandra.connection.host", "cassandra")
+    .getOrCreate()
+)
 
-# Join the two dataframes on product_id to get total_helpful_votes
-result_df = result_df.join(df_with_votes, on='product_id', how='left')
+schema = StructType([
+    StructField("review_id", StringType(), False),
+    StructField("customer_id", StringType(), True),
+    StructField("product_id", StringType(), False),
+    StructField("product_parent", StringType(), True),
+    StructField("product_title", StringType(), True),
+    StructField("product_category", StringType(), True),
+    StructField("star_rating", IntegerType(), True),
+    StructField("helpful_votes", IntegerType(), True),
+    StructField("total_votes", IntegerType(), True),
+    StructField("vine", StringType(), True),
+    StructField("verified_purchase", StringType(), True),
+    StructField("review_headline", StringType(), True),
+    StructField("review_body", StringType(), True),
+    StructField("marketplace", StringType(), True),
+    StructField("review_date", StringType(), True),
+    StructField("ts", StringType(), False),
+])
 
-# Select the required columns and order by total_helpful_votes descending
-result_df = result_df.select(
-    col('product_id'),
-    col('total_helpful_votes').alias('total_helpful_votes'),
-    col('review_count'),
-    col('average_rating')
-).orderBy(col('total_helpful_votes').desc())
+raw = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "kafka:9092")
+    .option("subscribe", "amazon-reviews-raw")
+    .option("startingOffsets", "earliest")
+    .load()
+)
 
-# Take the top 5 results
-result_df = result_df.limit(5)
+events = (
+    raw.select(from_json(col("value").cast("string"), schema).alias("data"))
+    .select("data.*")
+    .withColumn("event_ts", col("ts").cast(TimestampType()))
+)
 
-# Write to Kafka topic
-result_df.write \
-    .format('org.apache.spark.sql.kafka010') \
-    .options(topic='product_ratings_summary', partitionerClass='org.apache.spark.sql.kafka.producer.Partitioner') \
-    .save()
+agg = (
+    events
+    .withWatermark("event_ts", "10 minutes")
+    .groupBy(window(col("event_ts"), "1 hour"), col("product_id"))
+    .agg(
+        count(col("review_id")).alias("metric_value"),
+        avg(col("star_rating")).alias("metric_name"),
+    )
+    .select(
+        lit("amazon-reviews-raw").alias("source_topic"),
+        col("window.start").alias("window_start"),
+        col("product_id").alias("group_key"),
+        col("metric_value"),
+        col("metric_name"),
+        col("window.end").alias("window_end"),
+    )
+)
+
+query = (
+    agg.writeStream
+    .format("org.apache.spark.sql.cassandra")
+    .option("keyspace", "nl2pipeline")
+    .option("table", "aggregated_results")
+    .option("checkpointLocation", "/tmp/spark-checkpoints/nl2pipeline/job_1765834093.2b0f2d1e2a")
+    .outputMode("append")
+    .start()
+)
+
+query.awaitTermination()

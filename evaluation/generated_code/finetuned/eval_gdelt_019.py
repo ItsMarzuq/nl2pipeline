@@ -1,26 +1,81 @@
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, dayofweek, when
+from pyspark.sql.functions import col, from_json, lit, sum, window
+from pyspark.sql.types import (
+    BooleanType,
+    DoubleType,
+    IntegerType,
+    StringType,
+    StructField,
+    StructType,
+    TimestampType,
+)
 
-spark = SparkSession.builder.appName('EntertainmentEventAnalysis').getOrCreate()
+spark = (
+    SparkSession.builder
+    .appName("nl2pipeline_job")
+    .config("spark.cassandra.connection.host", "cassandra")
+    .getOrCreate()
+)
 
-df = spark.read.csv('data/entertainment_events_sample.csv', header=True)
+schema = StructType([
+    StructField("event_id", StringType(), False),
+    StructField("event_date", StringType(), False),
+    StructField("actor1", StringType(), True),
+    StructField("actor2", StringType(), True),
+    StructField("event_code", StringType(), True),
+    StructField("country", StringType(), True),
+    StructField("lat", DoubleType(), True),
+    StructField("lon", DoubleType(), True),
+    StructField("tone", DoubleType(), True),
+    StructField("num_mentions", IntegerType(), True),
+    StructField("num_sources", IntegerType(), True),
+    StructField("num_articles", IntegerType(), True),
+    StructField("is_root_event", BooleanType(), True),
+    StructField("ts", StringType(), False),
+])
 
-# Filter for entertainment-related actors
-entertainment_df = df.filter(col('actor_type') == 'ENTERTAINMENT')
+raw = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "kafka:9092")
+    .option("subscribe", "gdelt-events-raw")
+    .option("startingOffsets", "earliest")
+    .load()
+)
 
-# Calculate weekend and weekday event counts
-weekend_counts = entertainment_df.filter(when(dayofweek(col('event_date')).isin(6, 7), col('event_id')).count())
-weekday_counts = entertainment_df.filter(~dayofweek(col('event_date')).isin(6, 7)).count()
+events = (
+    raw.select(from_json(col("value").cast("string"), schema).alias("data"))
+    .select("data.*")
+    .withColumn("event_ts", col("ts").cast(TimestampType()))
+)
 
-# Output results to Cassandra
-weekend_counts.write \
-    .format('org.apache.spark.sql.cassandra') \
-    .options(table='entertainment_weekend_events', keyspace='analytics') \
-    .mode('append') \
-    .save()
+filtered = events.filter(
+    (col("actor1").isNotNull()) &
+    (col("actor2").isNull())
+)
 
-weekday_counts.write \
-    .format('org.apache.spark.sql.cassandra') \
-    .options(table='entertainment_weekday_events', keyspace='analytics') \
-    .mode('append') \
-    .save()
+agg = (
+    filtered
+    .withWatermark("event_ts", "10 minutes")
+    .groupBy(window(col("event_ts"), "1 hour"), col("actor1"))
+    .agg(sum(col("num_articles")).alias("metric_value"))
+    .select(
+        lit("gdelt-events-raw").alias("source_topic"),
+        col("window.start").alias("window_start"),
+        col("actor1").alias("group_key"),
+        lit("total_articles").alias("metric_name"),
+        col("metric_value"),
+        col("window.end").alias("window_end"),
+    )
+)
+
+query = (
+    agg.writeStream
+    .format("org.apache.spark.sql.cassandra")
+    .option("keyspace", "nl2pipeline")
+    .option("table", "aggregated_results")
+    .option("checkpointLocation", "/tmp/spark-checkpoints/nl2pipeline/job_713485960b")
+    .outputMode("append")
+    .start()
+)
+
+query.awaitTermination()

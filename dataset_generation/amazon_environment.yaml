@@ -1,19 +1,109 @@
-environment:
-  engine: spark
-  input_path: data/amazon/amazon_reviews_sample.csv
-  available_columns:
-  - marketplace
-  - customer_id
-  - review_id
-  - product_id
-  - product_parent
-  - product_title
-  - product_category
-  - star_rating
-  - helpful_votes
-  - total_votes
-  - vine
-  - verified_purchase
-  - review_headline
-  - review_body
-  - review_date
+project: NL2Pipeline
+dataset: Amazon Reviews
+
+# NOTE: This file must match the *real* runtime environment, which is:
+#   - backend/metadata_amazon.yaml       (ground-truth schema served to the model at inference time)
+#   - amazon_kafka_ingestion/app/amazon_mapper.py (EXPECTED_FIELDS actually published to Kafka)
+#   - startup_scripts/init_cassandra.py  (actual Cassandra DDL)
+# There is no static data/amazon/amazon_reviews_sample.csv anywhere in this project —
+# Amazon reviews only ever exist as JSON messages on the amazon-reviews-raw Kafka topic.
+
+input_data:
+  name: amazon_reviews
+  type: kafka_stream
+  topic: amazon-reviews-raw
+  bootstrap_servers: kafka:9092
+  value_format: json
+  description: >
+    Live Amazon review messages published to the amazon-reviews-raw Kafka topic by
+    the Amazon producer. Read with spark.readStream.format("kafka") and parsed
+    with from_json against the schema below — there is no batch CSV source.
+  columns:
+    - review_id
+    - customer_id
+    - product_id
+    - product_parent
+    - product_title
+    - product_category
+    - star_rating
+    - helpful_votes
+    - total_votes
+    - vine
+    - verified_purchase
+    - review_headline
+    - review_body
+    - marketplace
+    - review_date
+    - ts
+
+column_descriptions:
+  review_id: Unique Amazon review identifier (string, never null).
+  customer_id: Anonymised identifier of the reviewing customer, may be null (string).
+  product_id: Amazon product identifier (ASIN) the review is for (string, never null).
+  product_parent: Identifier grouping product variants under the same parent product, may be null (string).
+  product_title: Title of the reviewed product, may be null (string).
+  product_category: Product category the review belongs to, may be null (string).
+  star_rating: Star rating given by the reviewer, 1-5, may be null (int).
+  helpful_votes: Number of votes marking the review as helpful, may be null (int).
+  total_votes: Total number of votes (helpful or not) the review received, may be null (int).
+  vine: Whether the review was written as part of the Amazon Vine program ("Y"/"N"), may be null (string).
+  verified_purchase: Whether the reviewer's purchase was verified ("Y"/"N"), may be null (string).
+  review_headline: Short headline/title of the review text, may be null (string).
+  review_body: Full text of the review, may be null (string).
+  marketplace: Amazon marketplace the review was submitted in (e.g. "US"), may be null (string).
+  review_date: >
+    Date the review was submitted, may be null (string). NOT ISO format —
+    verified against the live stack as "M D, YYYY" e.g. "05 1, 2018". Parse
+    with to_date(col("review_date"), "M d, yyyy").
+  ts: Ingestion timestamp, UTC ISO-8601 string (never null).
+
+processing:
+  engine: apache_spark
+  language: python
+  library: pyspark
+  mode: structured_streaming
+  spark_master: spark://spark:7077
+  packages:
+    - org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1
+    - com.datastax.spark:spark-cassandra-connector_2.12:3.4.1
+  checkpoint_base_path: /tmp/spark-checkpoints/nl2pipeline
+
+allowed_outputs:
+  cassandra:
+    keyspace: nl2pipeline
+    connection_host: cassandra
+    tables:
+      processed_events:
+        description: Sink for individual Amazon review records, partitioned by (source_topic, event_date). event_date is derived from review_date.
+        write_mode: append
+        columns:
+          source_topic: text
+          event_date: date
+          event_id: text
+          payload: text
+          ingested_at: timestamp
+
+      aggregated_results:
+        description: >
+          Sink for Spark windowed-aggregation output, partitioned by (source_topic, window_start).
+          group_key stores the aggregation dimension (e.g. "product_category=Software"); metric_name
+          stores the measure (e.g. "avg_star_rating", "review_count").
+        write_mode: append
+        columns:
+          source_topic: text
+          window_start: timestamp
+          group_key: text
+          metric_name: text
+          metric_value: float
+          window_end: timestamp
+
+generation_rules:
+  - Generated code must use spark.readStream.format("kafka") to read from amazon-reviews-raw — never a batch spark.read.csv/json call, since no static file exists.
+  - Generated code must parse the Kafka value with from_json against a StructType matching the columns listed above.
+  - Generated code must only reference the exact column names listed above — never invented or legacy names.
+  - Any Cassandra write must use .format("org.apache.spark.sql.cassandra") and only target processed_events or aggregated_results.
+  - Every writeStream must set a unique .option("checkpointLocation", ...) under /tmp/spark-checkpoints/nl2pipeline.
+  - Windowed aggregations must call .withWatermark(...) before .groupBy(window(...), ...) and use .outputMode("append") — the Cassandra connector's streaming sink does not support "update" mode (verified against the live stack).
+  - If the groupBy field is nullable (e.g. product_category, star_rating), filter out nulls before aggregating — group_key is a Cassandra clustering-key column and rejects null at write time.
+  - review_date is nullable but derives event_date, a Cassandra partition-key column in processed_events — filter out null review_date before writing (verified against the live stack: NullKeyColumnException otherwise).
+  - Non-aggregated event writes should use .outputMode("append").

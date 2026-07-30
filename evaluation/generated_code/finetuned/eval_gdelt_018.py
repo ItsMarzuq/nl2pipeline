@@ -1,11 +1,76 @@
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, count
+from pyspark.sql.functions import col, count, from_json, lit, window
+from pyspark.sql.types import (
+    BooleanType,
+    DoubleType,
+    IntegerType,
+    StringType,
+    StructField,
+    StructType,
+    TimestampType,
+)
 
-spark = SparkSession.builder.appName('GDELT Daily Trend').getOrCreate()
+spark = (
+    SparkSession.builder
+    .appName("nl2pipeline_job")
+    .config("spark.cassandra.connection.host", "cassandra")
+    .getOrCreate()
+)
 
-df = spark.read.csv('data/gdelt/gdelt_events_sample.csv', header=True)
+schema = StructType([
+    StructField("event_id", StringType(), False),
+    StructField("event_date", StringType(), False),
+    StructField("actor1", StringType(), True),
+    StructField("actor2", StringType(), True),
+    StructField("event_code", StringType(), True),
+    StructField("country", StringType(), True),
+    StructField("lat", DoubleType(), True),
+    StructField("lon", DoubleType(), True),
+    StructField("tone", DoubleType(), True),
+    StructField("num_mentions", IntegerType(), True),
+    StructField("num_sources", IntegerType(), True),
+    StructField("num_articles", IntegerType(), True),
+    StructField("is_root_event", BooleanType(), True),
+    StructField("ts", StringType(), False),
+])
 
-daily_counts = df.groupBy('event_date').agg(count('*').alias('event_count'))
+raw = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "kafka:9092")
+    .option("subscribe", "gdelt-events-raw")
+    .option("startingOffsets", "earliest")
+    .load()
+)
 
-output_path = 'outputs/gdelt/'
-daily_counts.write.mode('overwrite').csv(output_path + 'gdelt_daily_trend.csv')
+events = (
+    raw.select(from_json(col("value").cast("string"), schema).alias("data"))
+    .select("data.*")
+    .withColumn("event_ts", col("ts").cast(TimestampType()))
+)
+
+agg = (
+    events
+    .withWatermark("event_ts", "1 hour")
+    .groupBy(window(col("event_ts"), "1 day"), col("event_date"))
+    .agg(count(col("event_id")).alias("metric_value"))
+    .select(
+        lit("gdelt-events-raw").alias("source_topic"),
+        col("window.start").alias("window_start"),
+        col("event_date").cast("string").alias("group_key"),
+        lit("event_count").alias("metric_name"),
+        col("metric_value"),
+        col("window.end").alias("window_end"),
+    )
+)
+
+query = (
+    agg.writeStream
+    .format("org.apache.spark.sql.cassandra")
+    .option("keyspace", "nl2pipeline")
+    .option("table", "aggregated_results")
+    .option("checkpointLocation", "/tmp/spark-checkpoints/nl2pipeline/job_713485690b")
+    .outputMode("append")
+    .start()
+)
+
+query.awaitTermination()

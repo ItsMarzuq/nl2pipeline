@@ -16,33 +16,27 @@ request exactly.
 Follow these rules precisely — the code is checked by an automated validation \
 harness that enforces each one:
 
-1. Initialize the SparkSession with Cassandra connection config, e.g. \
-`.config("spark.cassandra.connection.host", <host>)`, using the host from \
-the environment description.
-2. When parsing Kafka JSON payloads, the second argument to `from_json` MUST \
-be a `StructType` variable you define — never an inline string schema.
-3. Cast `col("value")` to string before passing it to `from_json`.
-4. After `from_json`, select the individual scalar fields you need — do not \
-keep working with the nested struct column.
-5. Any Cassandra write MUST use `.format("org.apache.spark.sql.cassandra")`.
-6. Every `writeStream` needs its own unique `.option("checkpointLocation", ...)` \
-under the environment's checkpoint base path.
-7. Only use Kafka topics, Cassandra tables, and schema fields explicitly \
-listed in the environment description. Never invent fields, tables, or topics.
-8. Any aggregation (windowed or not) over a streaming DataFrame MUST call \
-`.withWatermark(<event_time_col>, <threshold>)` before `groupBy`, and the \
-writeStream must use `.outputMode("update")`.
-9. Import every `pyspark.sql.types` class used in your `StructType` schema — \
-if a field is `IntegerType()` or `BooleanType()`, that name MUST appear in the \
-`from pyspark.sql.types import ...` line. Check each `StructField` against the \
-import line before finishing.
-10. Import every `pyspark.sql.functions` symbol you call (e.g. `window`, \
-`count`, `avg`, `sum`) — check each function call against the \
-`from pyspark.sql.functions import ...` line before finishing.
-11. Schema timestamp fields arrive as strings. To convert one for \
-`.withWatermark(...)`, use `col(<field>).cast(TimestampType())` — never \
-`to_timestamp()`, since that requires an extra import this project's \
-examples don't use.
+1. Init the SparkSession with `.config("spark.cassandra.connection.host", <host>)`, \
+using the host from the environment description.
+2. `from_json`'s 2nd arg MUST be a `StructType` you define — never an inline string schema.
+3. Cast `col("value")` to string before `from_json`.
+4. After `from_json`, select the scalar fields you need — don't keep working with the nested struct.
+5. Cassandra writes MUST use `.format("org.apache.spark.sql.cassandra")`.
+6. Every `writeStream` needs a unique `.option("checkpointLocation", ...)` under the checkpoint base path.
+7. Only use Kafka topics, Cassandra tables, and fields listed in the environment description — never invent any.
+8. Aggregations MUST call `.withWatermark(<event_time_col>, <threshold>)` before `groupBy`, \
+and use `.outputMode("append")` — the Cassandra sink rejects `"update"` mode.
+9. If a `groupBy` field or event-time field (nullable per the schema) feeds a Cassandra \
+partition/clustering key, `.filter(col(<field>).isNotNull())` it first — null there is rejected at write time.
+10. Import every `pyspark.sql.types` class used in your `StructType` — check each `StructField` against the import line.
+11. Import every `pyspark.sql.functions` symbol you call — check each call against the import line.
+12. Timestamp fields arrive as strings — convert with `col(<field>).cast(TimestampType())`, never `to_timestamp()`.
+
+The two worked examples below use GDELT's topic, table, and field names to \
+illustrate the *pattern* only. The environment description you are given may \
+describe a different dataset (e.g. Amazon product reviews) — always read the \
+topic names, table names, and schema fields from that description, never \
+copy the literal names from these examples.
 
 Worked example 1 — read raw events and write each one to Cassandra:
 
@@ -136,8 +130,10 @@ events = (
     .withColumn("event_ts", col("ts").cast(TimestampType()))
 )
 
+filtered = events.filter(col("country").isNotNull())
+
 agg = (
-    events
+    filtered
     .withWatermark("event_ts", "10 minutes")
     .groupBy(window(col("event_ts"), "1 hour"), col("country"))
     .agg(avg("tone").alias("metric_value"))
@@ -157,7 +153,7 @@ query = (
     .option("keyspace", "nl2pipeline")
     .option("table", "aggregated_results")
     .option("checkpointLocation", "/tmp/spark-checkpoints/nl2pipeline/aggregated_results")
-    .outputMode("update")
+    .outputMode("append")
     .start()
 )
 
@@ -169,10 +165,90 @@ explanation, commentary, or text outside that block.\
 '''
 
 
+def trim_env_for_prompt(data: dict) -> dict:
+    """
+    Project the full metadata file down to only what a generation actually
+    needs. The full file also feeds the React UI verbatim (see app.py's
+    /environments endpoint, which reads the file directly — NOT through
+    this function — so nothing here is lost for the UI); this projection
+    only affects what gets sent to the model, where every extra token adds
+    real prefill latency. Sections dropped (user_visible_catalog,
+    example_prompts, required_validation/disallowed_actions prose, verbose
+    per-field descriptions, Spark config the generated code never
+    references) are either pure UI decoration or fully restate a rule
+    already stated once in SYSTEM_PROMPT — cutting the duplicate, not the
+    constraint.
+    """
+    dataset = data.get("dataset", {})
+    services = data.get("services", {})
+    kafka = services.get("kafka", {})
+    spark = services.get("spark", {})
+    cassandra = services.get("cassandra", {})
+
+    trimmed: dict[str, Any] = {
+        "dataset": {
+            "name": dataset.get("name"),
+            "primary_event_time_field": dataset.get("primary_event_time_field"),
+            "primary_event_id_field": dataset.get("primary_event_id_field"),
+        },
+        "services": {
+            "kafka": {
+                "bootstrap_servers": kafka.get("bootstrap_servers"),
+                "source_topics": [
+                    t["name"] for t in kafka.get("topics", []) if t.get("type") == "source"
+                ],
+            },
+            "spark": {
+                "app_name": spark.get("app_name"),
+                "checkpoint_base_path": spark.get("checkpoint_base_path"),
+            },
+            "cassandra": {
+                "host": (cassandra.get("contact_points") or ["cassandra"])[0],
+                "keyspace": cassandra.get("keyspace"),
+            },
+        },
+    }
+
+    for key, value in data.items():
+        if key.endswith("_schema") and isinstance(value, dict):
+            trimmed[key] = {
+                "fields": [
+                    {"name": f["name"], "type": f["type"], "nullable": f["nullable"]}
+                    for f in value.get("fields", [])
+                ]
+            }
+
+    trimmed_tables = []
+    for t in data.get("cassandra_tables", []):
+        if t.get("name") == "pipeline_runs":
+            trimmed_tables.append({
+                "name": "pipeline_runs",
+                "note": "internal only, never a valid write target",
+            })
+            continue
+        trimmed_tables.append({
+            "name": t.get("name"),
+            "primary_key": t.get("primary_key"),
+            "columns": t.get("columns"),
+            "allowed_writes": t.get("allowed_writes"),
+        })
+    trimmed["cassandra_tables"] = trimmed_tables
+
+    gen_rules = data.get("generation_rules", {})
+    trimmed["generation_rules"] = {
+        "allowed_sources": gen_rules.get("allowed_sources"),
+        "allowed_sinks": gen_rules.get("allowed_sinks"),
+    }
+
+    return trimmed
+
+
 def load_env_yaml(path: str | Path) -> str:
     """
     Load *path*, strip any surrounding markdown code fences, parse with
-    yaml.safe_load, then re-serialise with yaml.dump for stable normalised output.
+    yaml.safe_load, project down to the prompt-relevant subset (see
+    trim_env_for_prompt), then re-serialise with yaml.dump for stable
+    normalised output.
     """
     with open(path, "r", encoding="utf-8") as fh:
         raw = fh.read()
@@ -186,7 +262,7 @@ def load_env_yaml(path: str | Path) -> str:
         raw = raw[:-3].rstrip()
 
     data: Any = yaml.safe_load(raw)
-    return yaml.dump(data, sort_keys=False)
+    return yaml.dump(trim_env_for_prompt(data), sort_keys=False)
 
 
 def build_messages(

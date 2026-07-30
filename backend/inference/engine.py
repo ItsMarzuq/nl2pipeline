@@ -7,6 +7,7 @@ import uuid
 from typing import Any, AsyncGenerator
 
 from .code_parser import ParseError, extract_python
+from .dataset_router import select_dataset
 from .prompt_builder import build_messages, to_langchain_messages
 from ..validation.harness import run_harness, STAGE_EVENT_MAP
 from ..validation.run_log import log_run
@@ -43,13 +44,13 @@ class GenerationEngine:
     def __init__(
         self,
         llm: Any,
-        env_yaml: str,
+        env_yaml_map: dict[str, str],
         max_attempts: int,
         mock: bool = False,
         cassandra_session: Any = None,
     ) -> None:
         self._llm = llm
-        self._env_yaml = env_yaml
+        self._env_yaml_map = env_yaml_map
         self._max_attempts = max_attempts
         self._mock = mock
         self._cassandra_session = cassandra_session
@@ -59,8 +60,15 @@ class GenerationEngine:
         prompt: str,
         environment_override: str | None = None,
     ) -> AsyncGenerator[dict, None]:
-        env_yaml = environment_override or self._env_yaml
         start_ms = int(time.time() * 1000)
+
+        if environment_override:
+            env_yaml = environment_override
+            dataset = None
+        else:
+            dataset = select_dataset(prompt)
+            env_yaml = self._env_yaml_map[dataset]
+            yield {"event": "dataset_selected", "data": {"dataset": dataset}}
 
         yield {"event": "metadata_loaded", "data": {"env_loaded": True, "env_chars": len(env_yaml)}}
 

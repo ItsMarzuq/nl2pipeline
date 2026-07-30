@@ -1,18 +1,85 @@
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, avg, count, sum
+from pyspark.sql.functions import col, count, from_json, avg, lit, window
+from pyspark.sql.types import (
+    IntegerType,
+    StringType,
+    StructField,
+    StructType,
+    TimestampType,
+)
 
-spark = SparkSession.builder.appName('ProductReviewsAnalysis').getOrCreate()
+spark = (
+    SparkSession.builder
+    .appName("nl2pipeline_job")
+    .config("spark.cassandra.connection.host", "cassandra")
+    .getOrCreate()
+)
 
-df = spark.read.csv('data/product_reviews.csv', header=True)
+schema = StructType([
+    StructField("review_id", StringType(), False),
+    StructField("customer_id", StringType(), True),
+    StructField("product_id", StringType(), False),
+    StructField("product_parent", StringType(), True),
+    StructField("product_title", StringType(), True),
+    StructField("product_category", StringType(), True),
+    StructField("star_rating", IntegerType(), True),
+    StructField("helpful_votes", IntegerType(), True),
+    StructField("total_votes", IntegerType(), True),
+    StructField("vine", StringType(), True),
+    StructField("verified_purchase", StringType(), True),
+    StructField("review_headline", StringType(), True),
+    StructField("review_body", StringType(), True),
+    StructField("marketplace", StringType(), True),
+    StructField("review_date", StringType(), True),
+    StructField("ts", StringType(), False),
+])
 
-top_products_df = df.groupBy('product_id') \
-    .agg(count('review_id').alias('review_count'), 
-         avg('star_rating').alias('average_rating'), 
-         sum('helpful_votes').alias('total_helpful_votes')) \
-    .orderBy(col('total_helpful_votes').desc()) \
-    .limit(10)
+raw = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "kafka:9092")
+    .option("subscribe", "amazon-reviews-raw")
+    .option("startingOffsets", "earliest")
+    .load()
+)
 
-top_products_df.write.format('org.apache.spark.sql.cassandra') \
-    .options(table='product_metrics', keyspace='ecommerce') \
-    .mode('append') \
-    .save()
+events = (
+    raw.select(from_json(col("value").cast("string"), schema).alias("data"))
+    .select("data.*")
+    .withColumn("event_ts", col("ts").cast(TimestampType()))
+)
+
+filtered = events.filter(
+    col("product_id").isNotNull() &
+    col("review_date").isNotNull()
+)
+
+agg = (
+    filtered
+    .withWatermark("event_ts", "10 minutes")
+    .groupBy(window(col("event_ts"), "1 hour"), col("product_id"))
+    .agg(
+        count(col("review_id")).alias("metric_value"),
+        avg(col("star_rating")).alias("avg_star_rating"),
+        sum(col("helpful_votes")).alias("total_helpful_votes"),
+    )
+    .select(
+        lit("amazon-reviews-raw").alias("source_topic"),
+        col("window.start").alias("window_start"),
+        col("product_id").alias("group_key"),
+        lit("review_count").alias("metric_name"),
+        col("metric_value"),
+        col("window.end").alias("window_end"),
+    )
+)
+
+query = (
+    agg.writeStream
+    .format("org.apache.spark.sql.cassandra")
+    .option("keyspace", "nl2pipeline")
+    .option("table", "aggregated_results")
+    .option("checkpointLocation", "/tmp/spark-checkpoints/nl2pipeline/job_135874690b")
+    .outputMode("append")
+    .start()
+)
+
+query.awaitTermination()

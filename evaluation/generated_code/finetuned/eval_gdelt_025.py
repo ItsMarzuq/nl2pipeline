@@ -1,24 +1,81 @@
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import avg, weekofyear, roll
+from pyspark.sql.functions import avg, col, from_json, lit, window
+from pyspark.sql.types import (
+    BooleanType,
+    DoubleType,
+    IntegerType,
+    StringType,
+    StructField,
+    StructType,
+    TimestampType,
+)
 
-spark = SparkSession.builder.appName('HealthToneAnalysis').getOrCreate()
+spark = (
+    SparkSession.builder
+    .appName("nl2pipeline_job")
+    .config("spark.cassandra.connection.host", "cassandra")
+    .getOrCreate()
+)
 
-df = spark.read.csv('data/health_events_sample.csv', header=True)
+schema = StructType([
+    StructField("event_id", StringType(), False),
+    StructField("event_date", StringType(), False),
+    StructField("actor1", StringType(), True),
+    StructField("actor2", StringType(), True),
+    StructField("event_code", StringType(), True),
+    StructField("country", StringType(), True),
+    StructField("lat", DoubleType(), True),
+    StructField("lon", DoubleType(), True),
+    StructField("tone", DoubleType(), True),
+    StructField("num_mentions", IntegerType(), True),
+    StructField("num_sources", IntegerType(), True),
+    StructField("num_articles", IntegerType(), True),
+    StructField("is_root_event", BooleanType(), True),
+    StructField("ts", StringType(), False),
+])
 
-# Filter for health-related events and calculate weekly average tone
-weekly_tone_df = df.filter(df.category == 'HEALTH') \
-    .groupBy(weekofyear('event_date').alias('week_number')) \
-    .agg(avg('tone').alias('average_tone'))
+raw = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "kafka:9092")
+    .option("subscribe", "gdelt-events-raw")
+    .option("startingOffsets", "earliest")
+    .load()
+)
 
-# Calculate rolling 4-week average
-rolling_tone_df = weekly_tone_df.withColumn('rolling_average', roll('average_tone', 4, 'week_number'))
+events = (
+    raw.select(from_json(col("value").cast("string"), schema).alias("data"))
+    .select("data.*")
+    .withColumn("event_ts", col("ts").cast(TimestampType()))
+)
 
-# Select relevant columns for analysis
-result_df = rolling_tone_df.select('week_number', 'average_tone', 'rolling_average')
+filtered = events.filter(
+    (col("event_code").isNotNull()) &
+    (col("event_code").like("%health%"))
+)
 
-# Save the result to Cassandra
-result_df.write \
-    .format('org.apache.spark.sql.cassandra') \
-    .options(table='health_tone_analysis', keyspace='your_keyspace_name') \
-    .mode('append') \
-    .save()
+agg = (
+    filtered
+    .withWatermark("event_ts", "2 days")
+    .groupBy(window(col("event_ts"), "1 week"), col("event_code"))
+    .agg(avg(col("tone")).alias("metric_value"))
+    .select(
+        lit("gdelt-events-raw").alias("source_topic"),
+        col("window.start").alias("window_start"),
+        col("event_code").alias("group_key"),
+        lit("avg_tone").alias("metric_name"),
+        col("metric_value"),
+        col("window.end").alias("window_end"),
+    )
+)
+
+query = (
+    agg.writeStream
+    .format("org.apache.spark.sql.cassandra")
+    .option("keyspace", "nl2pipeline")
+    .option("table", "aggregated_results")
+    .option("checkpointLocation", "/tmp/spark-checkpoints/nl2pipeline/job_1765834092.2b2f2d1e3a")
+    .outputMode("append")
+    .start()
+)
+
+query.awaitTermination()

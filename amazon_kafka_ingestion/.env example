@@ -1,0 +1,14 @@
+# Kafka
+KAFKA_BOOTSTRAP=kafka:9092
+KAFKA_TOPIC=amazon-reviews-raw
+
+# Producer
+PUBLISH_RATE=10
+DATA_PATH=/data/amazon
+REPLAY_LOOP=true
+
+# Logging
+LOG_LEVEL=INFO
+
+# Consumer test
+CONSUMER_MAX_MESSAGES=10

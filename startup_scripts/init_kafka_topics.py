@@ -5,6 +5,7 @@ Creates and verifies Kafka topics for the NL2Pipeline ingestion layer.
 
 Topics:
     gdelt-events-raw    — GDELT global events stream
+    amazon-reviews-raw  — Amazon product reviews stream
     pipeline-errors-dlq — Dead Letter Queue for failed/malformed messages
 
 Broker: Resolved from KAFKA_HOST env var (default: localhost:9092)
@@ -27,6 +28,16 @@ BROKER = os.getenv("KAFKA_HOST", "localhost:9092")
 TOPICS = [
     {
         "name": "gdelt-events-raw",
+        "partitions": 3,
+        "replication_factor": 1,
+        "config": {
+            "retention.ms": "604800000",    # 7 days
+            "cleanup.policy": "delete",
+            "max.message.bytes": "5242880", # 5 MB
+        },
+    },
+    {
+        "name": "amazon-reviews-raw",
         "partitions": 3,
         "replication_factor": 1,
         "config": {

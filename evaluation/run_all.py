@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent
 
 BASE_RAW_RESULTS = ROOT / "results" / "raw" / "base_results.jsonl"
 FINETUNED_RAW_RESULTS = ROOT / "results" / "raw" / "finetuned_results.jsonl"
+GPT4O_RAW_RESULTS = ROOT / "results" / "raw" / "gpt4o_results.jsonl"
 
 COMPARISON_RESULTS = (
     ROOT / "results" / "validated" / "comparison_results.csv"
@@ -43,11 +44,9 @@ def generations_complete() -> bool:
     run_evaluation.py itself performs per-prompt skipping, so even if these
     files are incomplete, running it again is safe.
     """
-    return (
-        BASE_RAW_RESULTS.exists()
-        and BASE_RAW_RESULTS.stat().st_size > 0
-        and FINETUNED_RAW_RESULTS.exists()
-        and FINETUNED_RAW_RESULTS.stat().st_size > 0
+    return all(
+        path.exists() and path.stat().st_size > 0
+        for path in (BASE_RAW_RESULTS, FINETUNED_RAW_RESULTS, GPT4O_RAW_RESULTS)
     )
 
 
@@ -155,6 +154,7 @@ def main() -> None:
     print("\nResults:")
     print(f"  Raw base:       {BASE_RAW_RESULTS}")
     print(f"  Raw fine-tuned: {FINETUNED_RAW_RESULTS}")
+    print(f"  Raw gpt4o:      {GPT4O_RAW_RESULTS}")
     print(f"  Comparison:     {COMPARISON_RESULTS}")
     print(f"  Summary:        {SUMMARY_FILE}")
     print(f"  Report:         {REPORT_FILE}")

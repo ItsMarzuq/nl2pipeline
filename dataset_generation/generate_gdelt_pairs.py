@@ -24,7 +24,9 @@ CATEGORIES = [
     "trend_analysis",
     "data_quality",
     "spark_to_parquet",
-    "spark_to_cassandra"
+    "spark_to_cassandra",
+    "streaming_ingestion",
+    "streaming_aggregation",
 ]
 
 DIFFICULTIES = ["easy", "medium", "hard"]
@@ -69,6 +71,20 @@ SEED_IDEAS = {
         "Export the aggregated business sentiment statistics directly to Cassandra",
         "Store the daily volume of global entertainment and media updates into Cassandra",
         "Load daily calculated health and medical alerts into our Cassandra pipeline"
+    ],
+    "streaming_ingestion": [
+        "Continuously capture live events from a specific country and store each one in Cassandra as it arrives",
+        "Stream in events with a strongly negative tone and persist them in real time",
+        "Watch the live feed for root (primary) events and save them as they happen",
+        "Ingest the live event stream and keep only well-corroborated events (reported by many sources)",
+        "Set up real-time capture of events that are missing key actor information, for data-quality monitoring"
+    ],
+    "streaming_aggregation": [
+        "Continuously compute the average sentiment tone per country over rolling time windows",
+        "Track a live rolling count of events per country and update the totals in real time",
+        "Maintain an up-to-date rolling average of article coverage per event type as new events stream in",
+        "Compute a live count of root events per country updated every few minutes",
+        "Track how many events with strongly negative tone are streaming in per country, updated continuously"
     ]
 }
 
@@ -92,32 +108,45 @@ The project environment schema details are as follows:
 ---
 
 ### 🚨 CONCEPTUAL ARCHITECTURAL RULE (THE TRANSLATION LAYER)
-You must translate real-world human concepts spanning sports, entertainment, business, science, religion, and conflict into the correct database codes. 
+The GDELT source is a live Kafka topic (gdelt-events-raw), not a batch file — every "assistant"
+answer must be a PySpark Structured Streaming job: spark.readStream.format("kafka"), parse the
+JSON value with from_json against a StructType built from the columns listed in the environment
+metadata, then filter/aggregate/write.
 
 1. THE "user" FIELD MUST ONLY CONTAIN HUMAN-CENTRIC LANGUAGE:
-- Do not mention technical column names (e.g., 'Actor1Type1Code', 'event_code', 'avg_tone').
-- Do not mention programming syntax or code.
-- Instead of using technical jargon, the analyst will describe a normal social, corporate, or athletic domain (e.g., "Find news about major sporting games" or "Track terrorist threat spikes").
+- Do not mention technical column names, PySpark syntax, or code.
+- Describe a normal analyst request in plain English (e.g., "Keep track of events happening in
+  Ireland with a strongly negative tone" or "Show me a live count of root events per country").
 
-2. TRANSLATION DIRECTORY FOR THE "assistant" PYSPARK CODE:
-Map the analyst's domain concepts to these specific GDELT CAMEO Actor Type codes:
-- "Sports / Athletes / Teams / Olympic Games" -> Use `Actor1Type1Code == 'ATH'` (or Actor2Type1Code)
-- "Terrorism / Rebels / Militias / Insurgencies" -> Use `Actor1Type1Code.isin('REB', 'INS')`
-- "Movies / Entertainment / Celebrities / TV / Journalism / News" -> Use `Actor1Type1Code.isin('MED', 'ENT')`
-- "Medicine / Health / Public Healthcare / Diseases / Doctors" -> Use `Actor1Type1Code == 'HLH'`
-- "Business / Corporations / Markets / Companies / Executives" -> Use `Actor1Type1Code == 'BUS'`
-- "Religions / Clergy / Churches / Spiritual Leaders" -> Use `Actor1Type1Code == 'REL'`
-- "Education / Universities / Scientific Research / Academics" -> Use `Actor1Type1Code.isin('EDU', 'SCI')`
+2. FIELD USAGE:
+- Only use the exact column names listed in the environment metadata's input_data.columns
+  (event_id, event_date, actor1, actor2, event_code, country, lat, lon, tone, num_mentions,
+  num_sources, num_articles, is_root_event, ts). Do not invent or reuse legacy field names such
+  as actor1_type1, avg_tone, global_event_id, quad_class, or goldstein_scale — those do not exist
+  in the real data.
+- actor1/actor2 are raw actor name strings (not CAMEO type codes), so filter on them with
+  isNotNull()/isNull() or simple equality — do not invent a category-code mapping for them.
 
-Always construct realistic filtering logic in PySpark using the exact column names present in the environment schema (e.g., if the schema uses 'actor1_type1' instead of 'Actor1Type1Code', use the schema's exact case).
+3. STREAMING RULES:
+- Every writeStream needs a unique .option("checkpointLocation", ...) under
+  /tmp/spark-checkpoints/nl2pipeline.
+- Windowed aggregations must call .withWatermark(...) before .groupBy(window(...), ...) and use
+  .outputMode("append") — the Cassandra connector's streaming sink does not support "update" mode
+  (verified against the live stack). append is still correct with a watermark: Spark emits each
+  window's final result once the watermark passes its end.
+- If the groupBy field is nullable (e.g. country, event_code), filter out nulls before
+  aggregating — group_key is a Cassandra clustering-key column and rejects null at write time.
+- Any Cassandra write must use .format("org.apache.spark.sql.cassandra") and only target the
+  processed_events or aggregated_results tables listed in the environment metadata.
 
 ---
 
 ### GENERATION CONSTRAINTS:
 - Dataset must be GDELT only.
 - Use only columns listed in the environment metadata.
-- Use only paths listed in the environment metadata.
-- Generate Python PySpark code.
+- Use only the Kafka topic and Cassandra tables listed in the environment metadata — never a
+  local file path, since no batch CSV source exists for GDELT in this project.
+- Generate Python PySpark Structured Streaming code.
 - The assistant code should be complete and self-contained.
 - Do not include markdown in the assistant code.
 - Do not invent unavailable datasets.
@@ -139,11 +168,11 @@ Return JSON in exactly this structure:
   "difficulty": "{difficulty}",
   "source_dataset": "gdelt",
   "user": "A completely natural, realistic, domain-level query.",
-  "assistant": "complete PySpark code here translating the user's human concepts into database codes",
+  "assistant": "complete PySpark Structured Streaming code here, reading from the gdelt-events-raw Kafka topic",
   "metadata": {{
-    "input_path": "data/gdelt/gdelt_events_sample.csv",
+    "input_path": "kafka:gdelt-events-raw",
     "processing_engine": "spark",
-    "output_type": "parquet, csv, or cassandra",
+    "output_type": "cassandra",
     "main_operation": "{category}"
   }}
 }}

@@ -1,37 +1,97 @@
-from pyspark.sql.functions import col, when, avg
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import (
+    abs,
+    array_contains,
+    coalesce,
+    col,
+    concat,
+    concat_ws,
+    current_timestamp,
+    date_format,
+    dayofweek,
+    from_json,
+    isnan,
+    length,
+    lit,
+    lower,
+    month,
+    regexp_replace,
+    round,
+    size,
+    split,
+    substring,
+    to_date,
+    trim,
+    upper,
+    when,
+    year,
+)
+from pyspark.sql.types import IntegerType, StringType, StructField, StructType
 
-# Define keyword mappings for sentiment classification
-positive_keywords = ['excellent', 'great', 'good', 'amazing']
-negative_keywords = ['terrible', 'bad', 'poor', 'awful']
-neutral_keywords = ['average', 'okay', 'fine', 'mediocre']
-
-# Function to classify review sentiment based on keywords
-def classify_sentiment(review_text):
-    text_lower = review_text.lower()
-    if any(keyword in text_lower for keyword in positive_keywords):
-        return 'positive'
-    elif any(keyword in text_lower for keyword in negative_keywords):
-        return 'negative'
-    else:
-        return 'neutral'
-
-# Apply sentiment classification to the DataFrame
-df_with_sentiment = df.withColumn('sentiment', classify_sentiment(col('review_body')))
-
-# Calculate average star rating per category and sentiment
-result_df = (
-    df_with_sentiment
-    .groupBy('product_category')
-    .agg(
-        avg(when(col('sentiment') == 'positive', col('star_rating')).alias('avg_positive_star_rating')),
-        avg(when(col('sentiment') == 'negative', col('star_rating')).alias('avg_negative_star_rating')),
-        avg(when(col('sentiment') == 'neutral', col('star_rating')).alias('avg_neutral_star_rating'))
-    )
+spark = (
+    SparkSession.builder
+    .appName("nl2pipeline_job")
+    .config("spark.cassandra.connection.host", "cassandra")
+    .getOrCreate()
 )
 
-# Write the result to Cassandra
-result_df.write \
-    .format('org.apache.spark.sql.cassandra') \
-    .options(table='product_reviews_summary', keyspace='your_keyspace_name') \
-    .mode('append') \
-    .save()
+schema = StructType([
+    StructField("review_id", StringType(), False),
+    StructField("customer_id", StringType(), True),
+    StructField("product_id", StringType(), False),
+    StructField("product_parent", StringType(), True),
+    StructField("product_title", StringType(), True),
+    StructField("product_category", StringType(), True),
+    StructField("star_rating", IntegerType(), True),
+    StructField("helpful_votes", IntegerType(), True),
+    StructField("total_votes", IntegerType(), True),
+    StructField("vine", StringType(), True),
+    StructField("verified_purchase", StringType(), True),
+    StructField("review_headline", StringType(), True),
+    StructField("review_body", StringType(), True),
+    StructField("marketplace", StringType(), True),
+    StructField("review_date", StringType(), True),
+    StructField("ts", StringType(), False),
+])
+
+raw = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "kafka:9092")
+    .option("subscribe", "amazon-reviews-raw")
+    .option("startingOffsets", "earliest")
+    .load()
+)
+
+parsed = raw.select(
+    col("value").cast("string").alias("payload"),
+    from_json(col("value").cast("string"), schema).alias("data"),
+)
+
+flat = parsed.select("data.*")
+
+# review_date is nullable but feeds event_date, a Cassandra partition-key
+# column in processed_events — a null there is rejected at write time
+# (verified against the live stack).
+filtered = flat.filter(
+    col("review_date").isNotNull() &
+    (col('product_category') == 'Electronics')
+)
+
+query = (
+    filtered.select(
+        lit("amazon-reviews-raw").alias("source_topic"),
+        to_date(col("review_date"), "M d, yyyy").alias("event_date"),
+        col("review_id").alias("event_id"),
+        col("payload"),
+        current_timestamp().alias("ingested_at"),
+    )
+    .writeStream
+    .format("org.apache.spark.sql.cassandra")
+    .option("keyspace", "nl2pipeline")
+    .option("table", "processed_events")
+    .option("checkpointLocation", "/tmp/spark-checkpoints/nl2pipeline/job_1765834092")
+    .outputMode("append")
+    .start()
+)
+
+query.awaitTermination()

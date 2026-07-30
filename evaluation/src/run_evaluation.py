@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 # Allow both:
 #   python -m src.run_evaluation
 # and:
@@ -24,7 +26,7 @@ from config import (  # noqa: E402
     SYSTEM_PROMPT_FILE,
     VALIDATED_RESULTS_DIR,
 )
-from src.ollama_client import generate_code  # noqa: E402
+from src import ollama_client, openai_client  # noqa: E402
 from src.utils import (  # noqa: E402
     append_jsonl,
     clean_generated_code,
@@ -34,6 +36,12 @@ from src.utils import (  # noqa: E402
     safe_filename,
 )
 
+_GENERATORS = {
+    "base": ollama_client.generate_code,
+    "finetuned": ollama_client.generate_code,
+    "gpt4o": openai_client.generate_code,
+}
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -42,7 +50,7 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument(
         "--model",
-        choices=["base", "finetuned", "all"],
+        choices=["base", "finetuned", "gpt4o", "all"],
         default="all",
         help="Which model(s) to evaluate.",
     )
@@ -97,6 +105,79 @@ def load_completed_ids(path: Path) -> set[str]:
     return completed
 
 
+def trim_env_for_prompt(data: dict) -> dict:
+    """
+    Project the full metadata file down to only what a generation actually
+    needs — kept in sync with backend/inference/prompt_builder.py's
+    trim_env_for_prompt (evaluation/ doesn't share code with backend/, so
+    this is a deliberate duplicate, not drift: the two must produce the
+    same text or a held-out evaluation run stops being representative of
+    real inference behavior).
+    """
+    dataset = data.get("dataset", {})
+    services = data.get("services", {})
+    kafka = services.get("kafka", {})
+    spark = services.get("spark", {})
+    cassandra = services.get("cassandra", {})
+
+    trimmed: dict[str, Any] = {
+        "dataset": {
+            "name": dataset.get("name"),
+            "primary_event_time_field": dataset.get("primary_event_time_field"),
+            "primary_event_id_field": dataset.get("primary_event_id_field"),
+        },
+        "services": {
+            "kafka": {
+                "bootstrap_servers": kafka.get("bootstrap_servers"),
+                "source_topics": [
+                    t["name"] for t in kafka.get("topics", []) if t.get("type") == "source"
+                ],
+            },
+            "spark": {
+                "app_name": spark.get("app_name"),
+                "checkpoint_base_path": spark.get("checkpoint_base_path"),
+            },
+            "cassandra": {
+                "host": (cassandra.get("contact_points") or ["cassandra"])[0],
+                "keyspace": cassandra.get("keyspace"),
+            },
+        },
+    }
+
+    for key, value in data.items():
+        if key.endswith("_schema") and isinstance(value, dict):
+            trimmed[key] = {
+                "fields": [
+                    {"name": f["name"], "type": f["type"], "nullable": f["nullable"]}
+                    for f in value.get("fields", [])
+                ]
+            }
+
+    trimmed_tables = []
+    for t in data.get("cassandra_tables", []):
+        if t.get("name") == "pipeline_runs":
+            trimmed_tables.append({
+                "name": "pipeline_runs",
+                "note": "internal only, never a valid write target",
+            })
+            continue
+        trimmed_tables.append({
+            "name": t.get("name"),
+            "primary_key": t.get("primary_key"),
+            "columns": t.get("columns"),
+            "allowed_writes": t.get("allowed_writes"),
+        })
+    trimmed["cassandra_tables"] = trimmed_tables
+
+    gen_rules = data.get("generation_rules", {})
+    trimmed["generation_rules"] = {
+        "allowed_sources": gen_rules.get("allowed_sources"),
+        "allowed_sinks": gen_rules.get("allowed_sinks"),
+    }
+
+    return trimmed
+
+
 def load_metadata(source_dataset: str) -> str:
     if not INCLUDE_METADATA:
         return ""
@@ -106,24 +187,24 @@ def load_metadata(source_dataset: str) -> str:
     if not path.exists():
         return ""
 
-    return path.read_text(encoding="utf-8").strip()
+    raw = path.read_text(encoding="utf-8").strip()
+    data = yaml.safe_load(raw)
+    return yaml.dump(trim_env_for_prompt(data), sort_keys=False).strip()
 
 
 def build_prompt(row: dict[str, Any]) -> str:
+    # Matches backend/inference/prompt_builder.py's build_messages() exactly
+    # (f"{env_yaml_text}\n\n{user_request}", no section headers) — this
+    # harness previously used a differently-labeled format, so a
+    # fine-tuned model (trained on the real backend's exact input shape)
+    # would have been evaluated on an input it never actually saw.
     request = str(row["prompt"]).strip()
     metadata = load_metadata(str(row["source_dataset"]))
 
     if not metadata:
         return request
 
-    return (
-        "AVAILABLE ENVIRONMENT METADATA:\n"
-        "--------------------------------\n"
-        f"{metadata}\n\n"
-        "USER REQUEST:\n"
-        "-------------\n"
-        f"{request}"
-    )
+    return f"{metadata}\n\n{request}"
 
 
 def run_model(
@@ -163,7 +244,7 @@ def run_model(
 
         full_prompt = build_prompt(row)
 
-        generation = generate_code(
+        generation = _GENERATORS[model_type](
             model=model_name,
             prompt=full_prompt,
             system_prompt=system_prompt,
@@ -245,7 +326,7 @@ def main() -> None:
         )
 
     selected_models = (
-        ["base", "finetuned"]
+        ["base", "finetuned", "gpt4o"]
         if args.model == "all"
         else [args.model]
     )
