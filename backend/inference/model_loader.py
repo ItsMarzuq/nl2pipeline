@@ -7,7 +7,13 @@ from langchain_ollama import ChatOllama
 log = logging.getLogger(__name__)
 
 
-def load_llm(base_url: str, model: str, max_new_tokens: int = 1024, num_ctx: int = 6144) -> ChatOllama:
+def load_llm(
+    base_url: str,
+    model: str,
+    max_new_tokens: int = 1024,
+    num_ctx: int = 6144,
+    api_token: str = "",
+) -> ChatOllama:
     """
     Build a ChatOllama client pointed at an already-running Ollama server.
 
@@ -17,6 +23,7 @@ def load_llm(base_url: str, model: str, max_new_tokens: int = 1024, num_ctx: int
     docker-compose.yaml).
     """
     log.info("Connecting to Ollama at %s (model=%s)", base_url, model)
+    client_kwargs = {"headers": {"Authorization": f"Bearer {api_token}"}} if api_token else {}
     llm = ChatOllama(
         base_url=base_url,
         model=model,
@@ -28,6 +35,7 @@ def load_llm(base_url: str, model: str, max_new_tokens: int = 1024, num_ctx: int
         # tested with reasoning enabled and it still hallucinated PySpark API
         # names, just slower (see engine debug session), so keep it off.
         reasoning=False,
+        client_kwargs=client_kwargs,
     )
     log.info(
         "Ollama client ready — model=%s  max_new_tokens=%d  num_ctx=%d",

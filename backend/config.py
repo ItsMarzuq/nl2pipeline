@@ -11,8 +11,17 @@ class Settings(BaseSettings):
     # a fine-tuned checkpoint via `ollama create`.
     OLLAMA_MODEL: str = "qwen3.5:4b"
 
-    # Path to the environment metadata file, relative to the project root.
-    ENV_YAML_PATH: str = "backend/metadata.yaml"
+    # Bearer token required by the auth proxy in front of a remote Ollama
+    # server (e.g. the Caddy proxy on a vast.ai GPU instance). Left empty for
+    # local/in-network Ollama, which has no auth layer.
+    OLLAMA_API_TOKEN: str = ""
+
+    # Paths to the per-dataset environment metadata files, relative to the
+    # project root. The engine picks between them per-request based on the
+    # NL prompt (see backend/inference/dataset_router.py), unless the caller
+    # supplies an explicit environment_override.
+    ENV_YAML_GDELT_PATH: str = "backend/metadata_gdelt.yaml"
+    ENV_YAML_AMAZON_PATH: str = "backend/metadata_amazon.yaml"
 
     # Token generation budget per inference call. Generated PySpark scripts
     # typically run 300-600 tokens (up to ~1050 with more complex aggregation

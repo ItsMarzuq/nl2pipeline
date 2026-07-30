@@ -36,9 +36,15 @@ settings = Settings()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    log.info("Loading environment.yaml from %s", settings.ENV_YAML_PATH)
-    env_yaml = load_env_yaml(Path(settings.ENV_YAML_PATH))
-    log.info("environment.yaml loaded (%d chars)", len(env_yaml))
+    log.info("Loading environment metadata from %s", settings.ENV_YAML_GDELT_PATH)
+    gdelt_env_yaml = load_env_yaml(Path(settings.ENV_YAML_GDELT_PATH))
+    log.info("Loading environment metadata from %s", settings.ENV_YAML_AMAZON_PATH)
+    amazon_env_yaml = load_env_yaml(Path(settings.ENV_YAML_AMAZON_PATH))
+    env_yaml_map = {"gdelt": gdelt_env_yaml, "amazon": amazon_env_yaml}
+    log.info(
+        "environment metadata loaded (gdelt=%d chars, amazon=%d chars)",
+        len(gdelt_env_yaml), len(amazon_env_yaml),
+    )
 
     if settings.MOCK_LLM:
         log.warning("MOCK_LLM=true — skipping model load, returning canned responses")
@@ -51,6 +57,7 @@ async def lifespan(app: FastAPI):
             settings.OLLAMA_MODEL,
             settings.MAX_NEW_TOKENS,
             settings.OLLAMA_NUM_CTX,
+            settings.OLLAMA_API_TOKEN,
         )
         log.info("Ollama client ready")
 
@@ -65,11 +72,15 @@ async def lifespan(app: FastAPI):
 
     app.state.engine = GenerationEngine(
         llm=llm,
-        env_yaml=env_yaml,
+        env_yaml_map=env_yaml_map,
         max_attempts=settings.MAX_ATTEMPTS,
         mock=settings.MOCK_LLM,
         cassandra_session=cassandra_session,
     )
+    app.state.env_yaml_paths = {
+        "gdelt": settings.ENV_YAML_GDELT_PATH,
+        "amazon": settings.ENV_YAML_AMAZON_PATH,
+    }
     app.state.cassandra_session = cassandra_session
 
     yield
@@ -175,9 +186,13 @@ async def generate(req: GenerateRequest, request: Request):
 
 
 @app.get("/environments")
-async def get_environments():
-    """Return the active environment.yaml as parsed JSON for the React UI."""
-    with open(settings.ENV_YAML_PATH, "r", encoding="utf-8") as fh:
+async def get_environments(
+    request: Request,
+    dataset: str = Query("gdelt", pattern="^(gdelt|amazon)$"),
+):
+    """Return the requested dataset's environment metadata as parsed JSON for the React UI."""
+    path = request.app.state.env_yaml_paths[dataset]
+    with open(path, "r", encoding="utf-8") as fh:
         return yaml.safe_load(fh)
 
 

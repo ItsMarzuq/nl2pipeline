@@ -166,9 +166,57 @@ services:
     networks:
       - nl2pipeline-net
 
+  amazon-producer:
+    build: ./amazon_kafka_ingestion
+    container_name: amazon-producer
+    env_file:
+      - ./amazon_kafka_ingestion/.env
+    command: [ "python", "-m", "app.producer" ]
+    volumes:
+      - amazon-data:/data/amazon:ro
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    restart: on-failure
+    networks:
+      - nl2pipeline-net
+
+  amazon-downloader:
+    build: ./dataset_generation
+    container_name: amazon-downloader
+    profiles:
+      - init
+    volumes:
+      - amazon-data:/app/data/amazon
+    networks:
+      - nl2pipeline-net
+
+  amazon-consumer-test:
+    build: ./amazon_kafka_ingestion
+    container_name: amazon-consumer-test
+    profiles:
+      - tools
+    env_file:
+      - ./amazon_kafka_ingestion/.env
+    command: [ "python", "-m", "app.consumer_test" ]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - nl2pipeline-net
+
   ollama:
     image: ollama/ollama:latest
     container_name: nl2pipeline-ollama
+    # Local-dev-only GPU model server. In production, backend talks to a
+    # remote Ollama instead (see docker-compose.prod.yaml, which drops
+    # backend's depends_on for this service so it never starts on GPU-less
+    # hosts like EC2). Gated behind a profile so `--profile local-llm` (or
+    # backend's depends_on, which auto-activates it) is what brings it up.
+    profiles:
+      - local-llm
     environment:
       - OLLAMA_FLASH_ATTENTION=${OLLAMA_FLASH_ATTENTION:-1}
       - OLLAMA_KV_CACHE_TYPE=${OLLAMA_KV_CACHE_TYPE:-q8_0}
@@ -227,9 +275,11 @@ services:
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     environment:
-      - OLLAMA_BASE_URL=http://ollama:11434
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3.5:4b}
-      - ENV_YAML_PATH=backend/metadata.yaml
+      - OLLAMA_API_TOKEN=${OLLAMA_API_TOKEN:-}
+      - ENV_YAML_GDELT_PATH=backend/metadata_gdelt.yaml
+      - ENV_YAML_AMAZON_PATH=backend/metadata_amazon.yaml
       - MAX_NEW_TOKENS=${MAX_NEW_TOKENS:-1024}
       - OLLAMA_NUM_CTX=${OLLAMA_NUM_CTX:-6144}
       - MAX_ATTEMPTS=${MAX_ATTEMPTS:-3}
@@ -255,6 +305,40 @@ services:
     networks:
       - nl2pipeline-net
     restart: unless-stopped
+
+  evaluation:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: evaluation/Dockerfile
+    container_name: nl2pipeline-evaluation
+    profiles:
+      - eval
+    depends_on:
+      cassandra-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-nl2pipeline-ft}
+      - OLLAMA_API_TOKEN=${OLLAMA_API_TOKEN:-}
+      - CASSANDRA_HOST=cassandra
+      - CASSANDRA_PORT=${CASSANDRA_PORT:-9042}
+      - CASSANDRA_KEYSPACE=nl2pipeline
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - NL2PIPELINE_EXEC_COMMAND=python src/spark_exec_check.py --file "{file}"
+      - NL2PIPELINE_CASSANDRA_CHECK_COMMAND=python src/cassandra_ref_check.py --file "{file}"
+    working_dir: /app/evaluation
+    command: ["python", "run_all.py"]
+    volumes:
+      - .:/app
+      - spark-jobs:/spark-jobs
+    networks:
+      - nl2pipeline-net
+    restart: "no"
 
   e2e-test:
     build:
@@ -295,6 +379,7 @@ volumes:
   zookeeper-data:
   spark-jobs:
   gdelt-data:
+  amazon-data:
   ollama-data:
 
 networks:

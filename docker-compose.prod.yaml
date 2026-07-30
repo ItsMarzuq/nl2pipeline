@@ -1,0 +1,25 @@
+# Production override — layer on top of docker-compose.yaml on hosts with
+# no local GPU (e.g. EC2). Drops backend/evaluation's dependency on the local
+# `ollama` service so it never starts (it reserves an nvidia GPU and would
+# otherwise fail to come up). Point at a remote Ollama instead by setting
+# OLLAMA_BASE_URL / OLLAMA_MODEL / OLLAMA_API_TOKEN in the environment's .env
+# (see docker-compose.yaml's backend/evaluation services, which already read
+# those vars with local-dev fallback defaults).
+#
+# Usage:
+#   docker compose -f docker-compose.yaml -f docker-compose.prod.yaml up -d
+
+services:
+  backend:
+    depends_on: !override
+      cassandra-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+
+  evaluation:
+    depends_on: !override
+      cassandra-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
