@@ -1,15 +1,23 @@
 # Production override — layer on top of docker-compose.yaml on hosts with
-# no local GPU (e.g. EC2). Drops backend/evaluation's dependency on the local
-# `ollama` service so it never starts (it reserves an nvidia GPU and would
-# otherwise fail to come up). Point at a remote Ollama instead by setting
-# OLLAMA_BASE_URL / OLLAMA_MODEL / OLLAMA_API_TOKEN in the environment's .env
-# (see docker-compose.yaml's backend/evaluation services, which already read
-# those vars with local-dev fallback defaults).
+# no local GPU (e.g. EC2). Fully removes the local `ollama`/`ollama-pull`
+# services (they reserve an nvidia GPU and would otherwise fail to come up)
+# and drops backend/evaluation's dependency on them. Point at a remote
+# Ollama instead by setting OLLAMA_BASE_URL / OLLAMA_MODEL / OLLAMA_API_TOKEN
+# in the environment's .env (see docker-compose.yaml's backend/evaluation
+# services, which already read those vars with local-dev fallback defaults).
+#
+# The service-level !reset (not just an override on the dependents'
+# depends_on) is deliberate: relying only on profile gating + a depends_on
+# override was observed to still let `ollama` get created/started on some
+# Compose versions, so this removes the service definition outright instead.
 #
 # Usage:
 #   docker compose -f docker-compose.yaml -f docker-compose.prod.yaml up -d
 
 services:
+  ollama: !reset null
+  ollama-pull: !reset null
+
   backend:
     depends_on: !override
       cassandra-init:
